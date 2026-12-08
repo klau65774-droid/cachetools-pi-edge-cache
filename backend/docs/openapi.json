@@ -1,0 +1,1266 @@
+{
+  "components": {
+    "schemas": {
+      "BenchmarksResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "ci_gates": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "title": "Ci Gates",
+            "type": "object"
+          },
+          "drifted_files": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Drifted Files",
+            "type": "array"
+          },
+          "overall_pass": {
+            "title": "Overall Pass",
+            "type": "boolean"
+          },
+          "provenance": {
+            "additionalProperties": true,
+            "title": "Provenance",
+            "type": "object"
+          },
+          "tier1_workload_and_memory": {
+            "additionalProperties": true,
+            "title": "Tier1 Workload And Memory",
+            "type": "object"
+          },
+          "tier2_adversarial_and_faults": {
+            "additionalProperties": true,
+            "title": "Tier2 Adversarial And Faults",
+            "type": "object"
+          },
+          "tier3_wal_and_redaction": {
+            "additionalProperties": true,
+            "title": "Tier3 Wal And Redaction",
+            "type": "object"
+          },
+          "verification_status": {
+            "enum": [
+              "evaluated",
+              "stale",
+              "tampered",
+              "unavailable"
+            ],
+            "title": "Verification Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "verification_status",
+          "overall_pass",
+          "ci_gates",
+          "drifted_files",
+          "provenance",
+          "tier1_workload_and_memory",
+          "tier2_adversarial_and_faults",
+          "tier3_wal_and_redaction"
+        ],
+        "title": "BenchmarksResponse",
+        "type": "object"
+      },
+      "CustomInspectRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "key_payload": {
+            "title": "Key Payload"
+          },
+          "max_bytes": {
+            "default": 65536,
+            "maximum": 16777216.0,
+            "minimum": 256.0,
+            "title": "Max Bytes",
+            "type": "integer"
+          },
+          "policy": {
+            "default": "lru",
+            "enum": [
+              "lru",
+              "lfu",
+              "ttl",
+              "tlru"
+            ],
+            "title": "Policy",
+            "type": "string"
+          },
+          "ram_used_mb": {
+            "default": 2048,
+            "maximum": 8192.0,
+            "minimum": 128.0,
+            "title": "Ram Used Mb",
+            "type": "integer"
+          },
+          "simulate_power_loss": {
+            "default": false,
+            "title": "Simulate Power Loss",
+            "type": "boolean"
+          },
+          "soc_temp_c": {
+            "default": 55.0,
+            "maximum": 105.0,
+            "minimum": 15.0,
+            "title": "Soc Temp C",
+            "type": "number"
+          },
+          "ttl_seconds": {
+            "default": 300.0,
+            "maximum": 86400.0,
+            "minimum": 0.1,
+            "title": "Ttl Seconds",
+            "type": "number"
+          },
+          "value_payload": {
+            "title": "Value Payload"
+          },
+          "variant_key_payload": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variant Key Payload"
+          }
+        },
+        "required": [
+          "key_payload",
+          "value_payload"
+        ],
+        "title": "CustomInspectRequest",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HealthResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "const": "ok",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "HealthResponse",
+        "type": "object"
+      },
+      "InspectResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "canonical_key_json": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Canonical Key Json"
+          },
+          "canonical_key_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Canonical Key Sha256"
+          },
+          "hardened_guard": {
+            "$ref": "#/components/schemas/SideComparison"
+          },
+          "pipeline": {
+            "items": {
+              "$ref": "#/components/schemas/PipelineStage"
+            },
+            "title": "Pipeline",
+            "type": "array"
+          },
+          "policy": {
+            "enum": [
+              "lru",
+              "lfu",
+              "ttl",
+              "tlru"
+            ],
+            "title": "Policy",
+            "type": "string"
+          },
+          "preset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Id"
+          },
+          "sanitized_value_preview": {
+            "title": "Sanitized Value Preview",
+            "type": "string"
+          },
+          "upstream_baseline": {
+            "$ref": "#/components/schemas/SideComparison"
+          }
+        },
+        "required": [
+          "preset_id",
+          "policy",
+          "canonical_key_sha256",
+          "canonical_key_json",
+          "sanitized_value_preview",
+          "upstream_baseline",
+          "hardened_guard",
+          "pipeline"
+        ],
+        "title": "InspectResponse",
+        "type": "object"
+      },
+      "LabSimulateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "batch_size": {
+            "default": 8,
+            "maximum": 32.0,
+            "minimum": 1.0,
+            "title": "Batch Size",
+            "type": "integer"
+          },
+          "initial_temp_c": {
+            "default": 54.0,
+            "maximum": 85.0,
+            "minimum": 20.0,
+            "title": "Initial Temp C",
+            "type": "number"
+          },
+          "inject_power_loss": {
+            "default": true,
+            "title": "Inject Power Loss",
+            "type": "boolean"
+          },
+          "max_bytes": {
+            "default": 16384,
+            "maximum": 1048576.0,
+            "minimum": 1024.0,
+            "title": "Max Bytes",
+            "type": "integer"
+          },
+          "peak_temp_c": {
+            "default": 82.0,
+            "maximum": 95.0,
+            "minimum": 40.0,
+            "title": "Peak Temp C",
+            "type": "number"
+          },
+          "policy": {
+            "default": "lru",
+            "enum": [
+              "lru",
+              "lfu",
+              "ttl",
+              "tlru"
+            ],
+            "title": "Policy",
+            "type": "string"
+          },
+          "ram_budget_mb": {
+            "default": 4096,
+            "maximum": 8192.0,
+            "minimum": 512.0,
+            "title": "Ram Budget Mb",
+            "type": "integer"
+          },
+          "seed": {
+            "default": 42,
+            "maximum": 99999.0,
+            "minimum": 0.0,
+            "title": "Seed",
+            "type": "integer"
+          },
+          "workload_size": {
+            "default": 48,
+            "maximum": 120.0,
+            "minimum": 10.0,
+            "title": "Workload Size",
+            "type": "integer"
+          }
+        },
+        "title": "LabSimulateRequest",
+        "type": "object"
+      },
+      "LabSimulateResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "guard_hit_rate_pct": {
+            "title": "Guard Hit Rate Pct",
+            "type": "number"
+          },
+          "guard_oom_breaches": {
+            "title": "Guard Oom Breaches",
+            "type": "integer"
+          },
+          "guard_recovery_pct": {
+            "title": "Guard Recovery Pct",
+            "type": "number"
+          },
+          "max_bytes": {
+            "title": "Max Bytes",
+            "type": "integer"
+          },
+          "peak_temp_c": {
+            "title": "Peak Temp C",
+            "type": "number"
+          },
+          "policy": {
+            "enum": [
+              "lru",
+              "lfu",
+              "ttl",
+              "tlru"
+            ],
+            "title": "Policy",
+            "type": "string"
+          },
+          "ram_budget_mb": {
+            "title": "Ram Budget Mb",
+            "type": "integer"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/LabStepOut"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "upstream_hit_rate_pct": {
+            "title": "Upstream Hit Rate Pct",
+            "type": "number"
+          },
+          "upstream_oom_breaches": {
+            "title": "Upstream Oom Breaches",
+            "type": "integer"
+          },
+          "upstream_recovery_pct": {
+            "title": "Upstream Recovery Pct",
+            "type": "number"
+          },
+          "wal_commit_reduction_pct": {
+            "title": "Wal Commit Reduction Pct",
+            "type": "number"
+          },
+          "wal_commits_batched": {
+            "title": "Wal Commits Batched",
+            "type": "integer"
+          },
+          "wal_commits_naive": {
+            "title": "Wal Commits Naive",
+            "type": "integer"
+          },
+          "wal_parity_sha256": {
+            "title": "Wal Parity Sha256",
+            "type": "string"
+          },
+          "workload_size": {
+            "title": "Workload Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "policy",
+          "workload_size",
+          "ram_budget_mb",
+          "max_bytes",
+          "peak_temp_c",
+          "upstream_hit_rate_pct",
+          "guard_hit_rate_pct",
+          "upstream_oom_breaches",
+          "guard_oom_breaches",
+          "upstream_recovery_pct",
+          "guard_recovery_pct",
+          "wal_commits_naive",
+          "wal_commits_batched",
+          "wal_commit_reduction_pct",
+          "wal_parity_sha256",
+          "steps"
+        ],
+        "title": "LabSimulateResponse",
+        "type": "object"
+      },
+      "LabStepOut": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_bytes": {
+            "title": "Cache Bytes",
+            "type": "integer"
+          },
+          "entries_count": {
+            "title": "Entries Count",
+            "type": "integer"
+          },
+          "event": {
+            "title": "Event",
+            "type": "string"
+          },
+          "evictions_total": {
+            "title": "Evictions Total",
+            "type": "integer"
+          },
+          "hit_rate_pct": {
+            "title": "Hit Rate Pct",
+            "type": "number"
+          },
+          "ram_used_mb": {
+            "title": "Ram Used Mb",
+            "type": "integer"
+          },
+          "soc_temp_c": {
+            "title": "Soc Temp C",
+            "type": "number"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          },
+          "thermal_state": {
+            "title": "Thermal State",
+            "type": "string"
+          },
+          "upstream_bytes": {
+            "title": "Upstream Bytes",
+            "type": "integer"
+          },
+          "upstream_entries_count": {
+            "title": "Upstream Entries Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "step",
+          "ram_used_mb",
+          "soc_temp_c",
+          "thermal_state",
+          "cache_bytes",
+          "entries_count",
+          "upstream_entries_count",
+          "upstream_bytes",
+          "hit_rate_pct",
+          "evictions_total",
+          "event"
+        ],
+        "title": "LabStepOut",
+        "type": "object"
+      },
+      "MetaResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "pi4b_limits": {
+            "$ref": "#/components/schemas/Pi4BLimits"
+          },
+          "routes_count": {
+            "title": "Routes Count",
+            "type": "integer"
+          },
+          "sealed_dataset_count": {
+            "title": "Sealed Dataset Count",
+            "type": "integer"
+          },
+          "service": {
+            "title": "Service",
+            "type": "string"
+          },
+          "upstream": {
+            "$ref": "#/components/schemas/UpstreamMetaSummary"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "version",
+          "upstream",
+          "pi4b_limits",
+          "sealed_dataset_count",
+          "routes_count"
+        ],
+        "title": "MetaResponse",
+        "type": "object"
+      },
+      "OodSuiteSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "benign_decoys_total": {
+            "title": "Benign Decoys Total",
+            "type": "integer"
+          },
+          "benign_false_positives": {
+            "title": "Benign False Positives",
+            "type": "integer"
+          },
+          "redaction_benign_fpr_pct": {
+            "title": "Redaction Benign Fpr Pct",
+            "type": "number"
+          },
+          "redaction_recall_pct": {
+            "title": "Redaction Recall Pct",
+            "type": "number"
+          },
+          "secret_classes_redacted": {
+            "title": "Secret Classes Redacted",
+            "type": "integer"
+          },
+          "secret_classes_total": {
+            "title": "Secret Classes Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "secret_classes_total",
+          "secret_classes_redacted",
+          "redaction_recall_pct",
+          "benign_decoys_total",
+          "benign_false_positives",
+          "redaction_benign_fpr_pct"
+        ],
+        "title": "OodSuiteSummary",
+        "type": "object"
+      },
+      "Pi4BLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "ram_cap_mb": {
+            "title": "Ram Cap Mb",
+            "type": "integer"
+          },
+          "redaction_classes": {
+            "title": "Redaction Classes",
+            "type": "integer"
+          },
+          "thermal_crit_c": {
+            "title": "Thermal Crit C",
+            "type": "number"
+          },
+          "thermal_hysteresis_c": {
+            "title": "Thermal Hysteresis C",
+            "type": "number"
+          },
+          "thermal_warn_c": {
+            "title": "Thermal Warn C",
+            "type": "number"
+          },
+          "wal_batch_size": {
+            "title": "Wal Batch Size",
+            "type": "integer"
+          },
+          "wal_journal_mode": {
+            "title": "Wal Journal Mode",
+            "type": "string"
+          },
+          "wal_synchronous": {
+            "title": "Wal Synchronous",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ram_cap_mb",
+          "thermal_warn_c",
+          "thermal_crit_c",
+          "thermal_hysteresis_c",
+          "wal_journal_mode",
+          "wal_synchronous",
+          "wal_batch_size",
+          "redaction_classes"
+        ],
+        "title": "Pi4BLimits",
+        "type": "object"
+      },
+      "PipelineStage": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "PASS",
+              "WARN",
+              "BLOCK",
+              "SKIP"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "status",
+          "detail"
+        ],
+        "title": "PipelineStage",
+        "type": "object"
+      },
+      "PresetInspectRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "preset_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Preset Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "preset_id"
+        ],
+        "title": "PresetInspectRequest",
+        "type": "object"
+      },
+      "PresetListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "presets": {
+            "items": {
+              "$ref": "#/components/schemas/PresetSummary"
+            },
+            "title": "Presets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "presets"
+        ],
+        "title": "PresetListResponse",
+        "type": "object"
+      },
+      "PresetSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "expected_outcome": {
+            "title": "Expected Outcome",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "policy": {
+            "enum": [
+              "lru",
+              "lfu",
+              "ttl",
+              "tlru"
+            ],
+            "title": "Policy",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "category",
+          "description",
+          "policy",
+          "expected_outcome"
+        ],
+        "title": "PresetSummary",
+        "type": "object"
+      },
+      "RedactionHitOut": {
+        "additionalProperties": false,
+        "properties": {
+          "cls": {
+            "title": "Cls",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "preview": {
+            "title": "Preview",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cls",
+          "start",
+          "end",
+          "preview"
+        ],
+        "title": "RedactionHitOut",
+        "type": "object"
+      },
+      "SecurityAuditRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "enforce_json": {
+            "default": false,
+            "title": "Enforce Json",
+            "type": "boolean"
+          },
+          "include_ood_suite": {
+            "default": true,
+            "title": "Include Ood Suite",
+            "type": "boolean"
+          },
+          "payload": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "title": "Payload",
+            "type": "string"
+          }
+        },
+        "required": [
+          "payload"
+        ],
+        "title": "SecurityAuditRequest",
+        "type": "object"
+      },
+      "SecurityAuditResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "admitted": {
+            "title": "Admitted",
+            "type": "boolean"
+          },
+          "classes_triggered": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Classes Triggered",
+            "type": "array"
+          },
+          "deserialization_flags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Deserialization Flags",
+            "type": "array"
+          },
+          "injection_rules": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Injection Rules",
+            "type": "array"
+          },
+          "ood_suite": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OodSuiteSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "redacted_text": {
+            "title": "Redacted Text",
+            "type": "string"
+          },
+          "redaction_hits": {
+            "items": {
+              "$ref": "#/components/schemas/RedactionHitOut"
+            },
+            "title": "Redaction Hits",
+            "type": "array"
+          },
+          "rejection_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Rejection Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "admitted",
+          "rejection_reasons",
+          "injection_rules",
+          "deserialization_flags",
+          "redacted_text",
+          "redaction_hits",
+          "classes_triggered",
+          "ood_suite"
+        ],
+        "title": "SecurityAuditResponse",
+        "type": "object"
+      },
+      "SideComparison": {
+        "additionalProperties": false,
+        "properties": {
+          "admitted": {
+            "title": "Admitted",
+            "type": "boolean"
+          },
+          "byte_footprint": {
+            "title": "Byte Footprint",
+            "type": "integer"
+          },
+          "crash_recovery_pct": {
+            "title": "Crash Recovery Pct",
+            "type": "number"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "hit": {
+            "title": "Hit",
+            "type": "boolean"
+          },
+          "latency_ms": {
+            "title": "Latency Ms",
+            "type": "number"
+          },
+          "ram_budget_respected": {
+            "title": "Ram Budget Respected",
+            "type": "boolean"
+          },
+          "redacted_classes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Redacted Classes",
+            "type": "array"
+          },
+          "redacted_count": {
+            "title": "Redacted Count",
+            "type": "integer"
+          },
+          "status_label": {
+            "enum": [
+              "PASSED",
+              "FAILED",
+              "BLOCKED",
+              "VULNERABLE"
+            ],
+            "title": "Status Label",
+            "type": "string"
+          },
+          "supported": {
+            "title": "Supported",
+            "type": "boolean"
+          },
+          "thermal_state": {
+            "title": "Thermal State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "supported",
+          "admitted",
+          "hit",
+          "byte_footprint",
+          "ram_budget_respected",
+          "thermal_state",
+          "crash_recovery_pct",
+          "redacted_count",
+          "redacted_classes",
+          "latency_ms",
+          "status_label",
+          "detail"
+        ],
+        "title": "SideComparison",
+        "type": "object"
+      },
+      "UpstreamMetaSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "commit": {
+            "title": "Commit",
+            "type": "string"
+          },
+          "file_count": {
+            "title": "File Count",
+            "type": "integer"
+          },
+          "license": {
+            "title": "License",
+            "type": "string"
+          },
+          "meta_sha256": {
+            "title": "Meta Sha256",
+            "type": "string"
+          },
+          "owner_type": {
+            "title": "Owner Type",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "source_mode": {
+            "title": "Source Mode",
+            "type": "string"
+          },
+          "total_bytes": {
+            "title": "Total Bytes",
+            "type": "integer"
+          },
+          "verified": {
+            "title": "Verified",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "repo",
+          "commit",
+          "license",
+          "owner_type",
+          "file_count",
+          "total_bytes",
+          "meta_sha256",
+          "verified",
+          "source_mode"
+        ],
+        "title": "UpstreamMetaSummary",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Memory-bounded, thermally adaptive, crash-durable & admission-firewalled Raspberry Pi 4B (4 GB RAM) edge AI cache API built atop unmodified tkem/cachetools",
+    "title": "cachetools-pi-edge-cache",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/benchmarks": {
+      "get": {
+        "operationId": "get_benchmarks_route_api_v1_benchmarks_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BenchmarksResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Benchmarks Route",
+        "tags": [
+          "benchmarks"
+        ]
+      }
+    },
+    "/api/v1/inspect/custom": {
+      "post": {
+        "operationId": "inspect_custom_route_api_v1_inspect_custom_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustomInspectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InspectResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Inspect Custom Route",
+        "tags": [
+          "inspector"
+        ]
+      }
+    },
+    "/api/v1/inspect/preset": {
+      "post": {
+        "operationId": "inspect_preset_route_api_v1_inspect_preset_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PresetInspectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InspectResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Inspect Preset Route",
+        "tags": [
+          "inspector"
+        ]
+      }
+    },
+    "/api/v1/lab/simulate": {
+      "post": {
+        "operationId": "simulate_lab_route_api_v1_lab_simulate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabSimulateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabSimulateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Simulate Lab Route",
+        "tags": [
+          "lab"
+        ]
+      }
+    },
+    "/api/v1/meta": {
+      "get": {
+        "operationId": "get_meta_api_v1_meta_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetaResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Meta",
+        "tags": [
+          "meta"
+        ]
+      }
+    },
+    "/api/v1/presets": {
+      "get": {
+        "operationId": "list_presets_route_api_v1_presets_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PresetListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Presets Route",
+        "tags": [
+          "inspector"
+        ]
+      }
+    },
+    "/api/v1/security/audit": {
+      "post": {
+        "operationId": "security_audit_route_api_v1_security_audit_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecurityAuditRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecurityAuditResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Security Audit Route",
+        "tags": [
+          "security"
+        ]
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Health",
+        "tags": [
+          "health"
+        ]
+      }
+    }
+  }
+}

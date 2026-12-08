@@ -1,0 +1,49 @@
+:root {
+  color-scheme: light dark;
+
+  --bg-canvas: light-dark(#F5F5F7, #000000);
+  --bg-surface: light-dark(#FFFFFF, #1C1C1E);
+  --bg-subtle: light-dark(#EBEBF0, #2C2C2E);
+  --bg-vibrancy: light-dark(rgba(245, 245, 247, 0.80), rgba(28, 28, 30, 0.82));
+  --bg-glider: light-dark(#FFFFFF, #3A3A3C);
+
+  --text-primary: light-dark(#1D1D1F, #F5F5F7);
+  --text-secondary: light-dark(#6E6E73, #98989D);
+  --accent: light-dark(#0071E3, #0A84FF);
+  --accent-tint: light-dark(rgba(0, 113, 227, 0.12), rgba(10, 132, 255, 0.18));
+
+  --status-pass: light-dark(#1E7E34, #30D158);
+  --status-pass-bg: light-dark(rgba(30, 126, 52, 0.12), rgba(48, 209, 88, 0.18));
+  --status-warn: light-dark(#B25E09, #FF9F0A);
+  --status-warn-bg: light-dark(rgba(178, 94, 9, 0.12), rgba(255, 159, 10, 0.18));
+  --status-fail: light-dark(#C62828, #FF453A);
+  --status-fail-bg: light-dark(rgba(198, 40, 40, 0.12), rgba(255, 69, 58, 0.18));
+
+  --border-subtle: light-dark(rgba(29, 29, 31, 0.10), rgba(245, 245, 247, 0.14));
+  --border-strong: light-dark(rgba(29, 29, 31, 0.18), rgba(245, 245, 247, 0.24));
+  --shadow-card: light-dark(0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 0 rgba(255, 255, 255, 0.04));
+  --shadow-glider: light-dark(0 1px 3px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.45));
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  --text-heading: 1.0625rem;
+  --text-body: 0.9375rem;
+  --text-sm: 0.8125rem;
+
+  --radius-lg: 14px;
+  --radius-md: 10px;
+  --radius-pill: 9px;
+
+  --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 150ms;
+  --dur-med: 240ms;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}

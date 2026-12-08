@@ -1,0 +1,146 @@
+{
+  "file_count": 27,
+  "files": {
+    "LICENSE": {
+      "bytes": 1085,
+      "git_blob_sha1": "f980a19c78c25959f922b8cc93854d91a89e686f",
+      "sha256": "28c000b52b0ee27138a68ef778227e4057046e86b65f62f1cacb99b0cc49e0d2"
+    },
+    "README.rst": {
+      "bytes": 4242,
+      "git_blob_sha1": "df779c527a754c0ff72150a285520ea03cdeca3c",
+      "sha256": "6fda01e98f9a7b004213c6bd176e46d556de3c2f304a864305098baedbe474a5"
+    },
+    "pyproject.toml": {
+      "bytes": 1687,
+      "git_blob_sha1": "74e74a18ae6e13de9400548fe9eb2910bca6ff66",
+      "sha256": "f6d4a718a92c511933bd3ac1019c5463408090fcb6168db19672d6749c6a8026"
+    },
+    "src/cachetools/__init__.py": {
+      "bytes": 28499,
+      "git_blob_sha1": "6ae1cf60be62d75a40d1fb94becc205318232b59",
+      "sha256": "78f7a79ebf56f693edc3816cd5c69f50ab0a212ddeb0489edd8a7c2024326fc6"
+    },
+    "src/cachetools/__init__.pyi": {
+      "bytes": 9806,
+      "git_blob_sha1": "6a48b0090e17fa0d38965695c763fd1a751d48a2",
+      "sha256": "d018a87b9044d04de3cdc24ccb81e218753787ebb8f598b9a9a1782814011439"
+    },
+    "src/cachetools/_cached.py": {
+      "bytes": 3556,
+      "git_blob_sha1": "196165a443a35ce9644050b4c3bea814cbd92ab4",
+      "sha256": "bbdadf685e8a599ed765ebc362d592765a54c3790474bc893633f927a64582bf"
+    },
+    "src/cachetools/_cachedmethod.py": {
+      "bytes": 5036,
+      "git_blob_sha1": "7cbfb8a3b5a5d981d08d645addc1e6b76681ff66",
+      "sha256": "4f118cf83577a72bdb2efd2f752dcd556e35f12c6cb053429c3a114f539334fe"
+    },
+    "src/cachetools/_decorator.py": {
+      "bytes": 6983,
+      "git_blob_sha1": "51c4d850b6417f9fd8b4db31ac2dd06e5ef19496",
+      "sha256": "edc72b6dcde0a12dbe8459a86bf39d153eaef9dd00793398162f69129df54659"
+    },
+    "src/cachetools/_descriptor.py": {
+      "bytes": 6327,
+      "git_blob_sha1": "4ac9ac27c956912065d60e2b1d17268de489f24f",
+      "sha256": "64e3db81b97b7b5f72267d4699658a65dd1d10ad9d3dca8af724ef6d913a2e55"
+    },
+    "src/cachetools/func.py": {
+      "bytes": 3441,
+      "git_blob_sha1": "b379c6647d2f4ca0b72945978fa7e7956fbdd474",
+      "sha256": "e7aa66718794008f6dc72328ee05701f827b70692dd7780fd5b2e8364c477c12"
+    },
+    "src/cachetools/func.pyi": {
+      "bytes": 2952,
+      "git_blob_sha1": "452d895aa26ecdd6a81ca0bb67821d0c18dddfde",
+      "sha256": "f2ee087107e5d8a46f204828892751cc1c01aeccb2976519974f4ece8d747df2"
+    },
+    "src/cachetools/keys.py": {
+      "bytes": 1770,
+      "git_blob_sha1": "4f335192f69282c4992474def9a9538c5efc3cf3",
+      "sha256": "335731b45dcff3a4569e7a490818636266498933d414994d6f39253d52274e7b"
+    },
+    "src/cachetools/keys.pyi": {
+      "bytes": 534,
+      "git_blob_sha1": "da9c809345319b67a904361fe7a7f1dd3f7ffc92",
+      "sha256": "594a1166a9c399a375b6095ee1b38408f44b7d7c8b7b57685caab85b4598a24c"
+    },
+    "src/cachetools/py.typed": {
+      "bytes": 0,
+      "git_blob_sha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "tests/__init__.py": {
+      "bytes": 34098,
+      "git_blob_sha1": "03f002814770aeb2c7c3d1fbef266ffb35d404d0",
+      "sha256": "22a3f6620dca29b3c9a4e437081405324381a16191adc22697561da3b8d65595"
+    },
+    "tests/test_cache.py": {
+      "bytes": 759,
+      "git_blob_sha1": "f8e63fb1595112fe900a6af0d759a38e3b831756",
+      "sha256": "284e14c66331b4a3fe39b5a5c4f250dc275c44691c3af925ddff721afe376117"
+    },
+    "tests/test_cached.py": {
+      "bytes": 23836,
+      "git_blob_sha1": "c22e252109e4a022b12e27ecefb414a3a3bca977",
+      "sha256": "f51fe14754dd5570f37f7cc3be6b48913c3852a99be7f54239694a5fb576283a"
+    },
+    "tests/test_cachedmethod.py": {
+      "bytes": 48035,
+      "git_blob_sha1": "c7bc4daa5152fa120e300502e9ae0f19211faa7d",
+      "sha256": "6c0effd6efa53f765119cff45048be64a481d748cbcfc648f0b53234e60de163"
+    },
+    "tests/test_fifo.py": {
+      "bytes": 1269,
+      "git_blob_sha1": "ec31e660bc1d0bfdfdff78afb0b7b690517405eb",
+      "sha256": "42574c1d74b8c9f107b601a0eec654661c52444c7b765c5dedbe45e741927d9c"
+    },
+    "tests/test_func.py": {
+      "bytes": 11540,
+      "git_blob_sha1": "0473203559d8e6f8bfe371ba85e427d2b578fd39",
+      "sha256": "719b7fa9f6da1dce2b2edbb67e84dedec7ce7b248a6108cd0f76e3426c2b5fb3"
+    },
+    "tests/test_keys.py": {
+      "bytes": 5286,
+      "git_blob_sha1": "ab1ca65522a6bc15cad7793cf22e0d9e9de3fd6c",
+      "sha256": "e4e7855553ec09b8fd4864f57b3ac7e4094a4a28b960ee1517a2bd8adfa9354a"
+    },
+    "tests/test_lfu.py": {
+      "bytes": 4320,
+      "git_blob_sha1": "bd32a2204f00682584e8277a55522ae960e85717",
+      "sha256": "2fdbe1418a1a720116b275edd1c9a0aaa996429b46f517ad9b107c36c67991ad"
+    },
+    "tests/test_lru.py": {
+      "bytes": 1839,
+      "git_blob_sha1": "85ee3841ba839f99bc995b6c0950d90e2edd24f4",
+      "sha256": "1aa273d28da878a5f4c86ea7cdd6e829ebbdc2f7f08a413f3e1e64aef6dca680"
+    },
+    "tests/test_rr.py": {
+      "bytes": 3416,
+      "git_blob_sha1": "779b958347bda896f0df4a8b05f6f688455d1292",
+      "sha256": "0f6d31aa9b9c53817bc26ad83f762f23a03e52d4643b962804805b0c2ea4019f"
+    },
+    "tests/test_threading.py": {
+      "bytes": 11509,
+      "git_blob_sha1": "0711e3a2a52738f56d3490b5457f9d0666800f0d",
+      "sha256": "767a0ee9ace1600007361a34ece9bfbc86299e811b601daeed4ba288964ebf0d"
+    },
+    "tests/test_tlru.py": {
+      "bytes": 8901,
+      "git_blob_sha1": "0385039f191859a118c0437eb61dcb33d43be430",
+      "sha256": "1cb9fa21a3b95b99c7c99b138552db9e3e927b3d836ff794333373dc79f1cf01"
+    },
+    "tests/test_ttl.py": {
+      "bytes": 2290,
+      "git_blob_sha1": "771048d973ed40d61266eb160e4c3d26f3809b2b",
+      "sha256": "82771dba3095ab33002f3364dc9ac04dc2ce4b485d833d8b920589ee287d5398"
+    }
+  },
+  "meta_sha256": "e717ed6ccf8d15ddbb75779f4b88a2db8eb651a7c60cdbfd6158de4ff97a6da2",
+  "total_bytes": 233016,
+  "upstream_commit": "e1d6511a04d61a819c61691965b5bbdc7511418c",
+  "upstream_license": "MIT",
+  "upstream_owner_type": "User",
+  "upstream_repo": "https://github.com/tkem/cachetools"
+}

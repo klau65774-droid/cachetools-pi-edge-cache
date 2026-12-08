@@ -1,0 +1,17 @@
+{
+  "samples": [
+    {
+      "id": "canonical_tool_call",
+      "policy": "lru",
+      "key_payload": {"tool": "get_weather", "args": {"city": "Taipei", "units": "metric"}},
+      "value_payload": {"temp_c": 22.4, "condition": "clear"}
+    },
+    {
+      "id": "thermal_80c_guard",
+      "policy": "ttl",
+      "key_payload": "vision_infer:frame_8812",
+      "value_payload": {"detections": ["person"], "confidence": 0.94},
+      "soc_temp_c": 81.2
+    }
+  ]
+}

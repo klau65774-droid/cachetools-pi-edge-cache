@@ -1,0 +1,10 @@
+target-version = "py312"
+line-length = 120
+exclude = ["backend/upstream_baseline"]
+
+[lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[lint.isort]
+known-first-party = ["pi_edge_cache"]
