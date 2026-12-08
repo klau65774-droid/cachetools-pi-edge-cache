@@ -1,0 +1,90 @@
+# Independent Audit and Test Report
+
+**Verdict — FAIL for repository privacy.** All requested automated gates passed, including the 10 sealed benchmark gates. The pinned upstream package metadata repeats one contact address in its author and maintainer fields. Its mandatory immutability prevents this checkout and its packages from satisfying the literal zero-PII boundary.
+
+## Scope and execution
+
+- Audit-and-Fix against starting revision `f60195d`. Reviewed the baseline and build targets, eight API operations, cache and SQLite runtime, admission and redaction, benchmark code and evidence, React console, tests, and release documentation.
+- Requested model `gpt-6.2-sol` and `reasoning_effort=max`. The available runtime metadata did not attest either setting independently.
+- Project execution used Windows CPU, Python 3.12.15, SQLite, and Node.js 24.14.0. The live browser exercised loopback servers. The audit used no Docker, Redis, GPU computation, or paid model APIs.
+
+## Findings and fixes
+
+| Severity | Finding | Resolution and verification |
+| --- | --- | --- |
+| Critical | 0 verified | |
+| High | Immutable upstream package metadata carries a maintainer contact address into both distribution formats. | **Open release blocker.** Verified the location in the pinned inventory and archive parity. No contact value is reproduced in this report. [Pinned metadata](../backend/upstream_baseline/pyproject.toml) |
+| High | Inspector responses could carry the original canonical key. Deriving the cache identity from redacted content also made distinct keys with the same redaction marker collide. | Preserve separate private digests for the original canonical keys. Return a redacted canonical view and its own digest. Reject ambiguous legacy rows and verify independent lookups after restart. [Runtime](../backend/pi_edge_cache/cache_runtime.py) · [Service](../backend/pi_edge_cache/service.py) |
+| High | The JSON boundary accepted overflow-to-infinity numbers and escaped surrogate code units. Deep inputs could raise an unclassified exception. Encoded JSON strings could bypass recognition and secret previews exposed a prefix. | Reject non-finite numbers, invalid Unicode, duplicate members, and excess depth with controlled errors. Scan decoded JSON strings, map redactions to the full original span, and return length-only previews. [Security](../backend/pi_edge_cache/security.py) · [Security tests](../tests/backend/test_security_and_redaction.py) |
+| High | The WAL could commit deletions ahead of a failed replacement, while RAM changed before the SQL write result was known. Reopening also loaded expired or over-budget entries. | Stage replacement and evictions together, use a savepoint for an existing batch, update resident state after SQLite accepts the change, and stream recovery under the budget. Tested a failed replacement, concurrent writes, and exit before closing SQLite. [Runtime](../backend/pi_edge_cache/cache_runtime.py) · [Runtime tests](../tests/backend/test_cache_runtime.py) |
+| High | Benchmark verification accepted some false gate flags and internally contradictory summaries even after recalculating the document digest. Report-read and schema errors could expose report text. | Bound report reads, require strict JSON and exact inventories, verify measured counts and ratios, derive every gate, require two-way agreement, and return generic reasons. Added contradictory-metrics, duplicate-key, and missing-source tests. [Provenance](../backend/pi_edge_cache/benchmark_provenance.py) · [Provenance tests](../tests/backend/test_benchmark_provenance.py) |
+| Medium | The cold bridge temporarily occupied ambient `cachetools` names and changed the interpreter-wide bytecode flag. Lazy upstream decorators depended on imports after the bridge returned. | Load verified source under a private package name without touching ambient imports, `sys.path`, or the bytecode flag. Test observation during the cold load, lazy decorators, failure cleanup, and concurrent reuse. [Bridge](../backend/pi_edge_cache/upstream_bridge.py) · [Immutability tests](../tests/backend/test_upstream_immutability.py) |
+| Medium | The original wheel configuration included loose `.pyc` and `.pyo` files from a disposable source copy despite the exclusions. | Build with filtered file selection and source remapping. Preserve the upstream license at its canonical bundled path. Direct wheel, sdist, and sdist-built wheel matched the 28-file inventory and excluded loose bytecode and files inside `__pycache__`. [Build configuration](../backend/pyproject.toml) |
+| Medium | The ASGI guard accepted unsupported transfer codings with no declared length. The generated schema advertised a FastAPI validation body that differed from the runtime envelope, and some errors repeated client input. | Limit transfer coding to ASGI-decoded HTTP/1.1 chunked requests, check declared and observed length, normalize header names, publish actual error and request-ID models, and remove user data from validation and preset errors. [API](../backend/pi_edge_cache/api.py) · [API tests](../tests/backend/test_api_contract.py) |
+| Medium | The governor's minimum throttle sizes could exceed the configured slice, physical headroom was omitted, and some expiry and eviction behavior depended on process uptime. | Clamp to current RAM headroom and the actual thermal fraction. Verify 75 °C, 80 °C, and 72 °C edges, a full RAM cap, TTL recency, TLRU deadline eviction, and expiry on reopen. Persist deadlines in wall-clock time. [Runtime](../backend/pi_edge_cache/cache_runtime.py) · [Runtime tests](../tests/backend/test_cache_runtime.py) |
+| Medium | Legacy pickle streams and short or unpadded base64 representations escaped the former marker checks. Some regexes could repeatedly scan suffixes on long near misses. | Inspect opcodes without deserializing objects, cover protocols 0–5 and YAML Python tags, anchor variable-length runs, and add bounded near-miss timing and full-span redaction tests. [Security](../backend/pi_edge_cache/security.py) · [Security tests](../tests/backend/test_security_and_redaction.py) |
+| Medium | The original replay pooled training/test rows, substituted empty values for the GSM8K model-solution file, estimated upstream eviction using insertion order, and assigned some upstream outcomes as constants. | Score labeled test data, read reference answers, use the same logical values for both arms, let upstream select LRU victims, add an exact-key control, and measure each fault outcome. Source and corpus inventories are checked before and after execution. [Benchmark runner](../benchmarks/run_sealed_benchmarks.py) |
+| Medium | Inspector, lab, and benchmark views could present misleading pass states, stale results, or fabricated fallback percentages. Client-side JSON parsing collapsed duplicate keys before the backend saw the input. | Distinguish blocked admission from a permitted miss, count actual committed recovery, cancel superseded requests and own loading state in the hook, preserve custom input text, and display missing metrics without a passing verdict. [Inspector](../frontend/src/components/InspectorTab.tsx) · [Benchmarks](../frontend/src/components/BenchmarksTab.tsx) · [GUI regressions](../frontend/src/__tests__/interaction.test.tsx) |
+| Low | Production CSS had retained only the prefixed frosted-bar property. Denied storage forced dark mode on first paint. Some compact table badges overflowed, and lab sampling could omit the final step. | Keep the standard filter in the production cascade, paint the chosen canvas before React loads, respect system preference when storage is unavailable, allow narrow table cells to wrap, and retain the final lab step. [Styles](../frontend/src/styles/global.css) · [Theme bootstrap](../frontend/index.html) · [Lab](../frontend/src/components/Pi4BLabTab.tsx) |
+| Low | Documentation included repeated personal attribution, a machine-specific proxy reference, outdated benchmark claims, and a rendered synthetic credential in a screenshot. | Keep copyright in the required license files, remove redundant personal references and credential-shaped literals from editable text, synchronize both READMEs, and replace the Security and Benchmarks captures. [English README](../README.md) · [Chinese README](../README.zh.md) |
+
+## Upstream and API evidence
+
+- Verified **27 upstream files**, **233,016 upstream bytes**, canonical LF, matching lengths, SHA-256 and Git blob SHA-1, with **0 bytecode files**. The pinned commit is `e1d6511a04d61a819c61691965b5bbdc7511418c`.
+- The separately pinned `UPSTREAM_META.json` had inherited CRLF in this checkout. The raw SHA-256 remained `1585c2d5ac4c26b13c313764a8e659672e0a828fd84f7911173be45eacf5959c` before and after the audit. Normalizing the checkout line endings matched the canonical Git blob and its SHA-256 `43f2add102df1845aeb861fb16debc91b20bc901b2e7e5c9a0ee37a17d234313`. The packages preserved the checkout's manifest bytes. [Pinned manifest](../backend/upstream_baseline/UPSTREAM_META.json)
+- The documented paths and HTTP methods, success models, request-ID headers, and applicable error envelopes match the exported and live OpenAPI for all eight operations. The frontend contract test reads the Markdown and the schema. The backend compares the live schema to the export and checks body framing, preflight, and error envelopes. [API contract](API_CONTRACT.md) · [OpenAPI](../backend/docs/openapi.json) · [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259) · [ASGI HTTP](https://asgi.readthedocs.io/en/latest/specs/www.html)
+- SQLite reported `journal_mode=wal` and `synchronous=2`, corresponding to FULL. Concurrent access was verified within one cache instance. One instance owns each backing file. Read recency and hit counters are runtime policy state. The Pi workload uses supplied RAM and temperature readings, and SD-card brownout behavior remains a hardware validation item. [SQLite synchronization](https://www.sqlite.org/pragma.html#pragma_synchronous)
+
+## OWASP and privacy review
+
+| OWASP Top 10:2025 area | Scope and evidence |
+| --- | --- |
+| A01 and A07 | The workbench is loopback-first and uses an explicit browser origin list. Authentication and public deployment are outside this local API contract. |
+| A02 and A10 | Explicit origins and thermal thresholds are validated. Unsupported framing, oversized bodies, malformed Unicode, invalid JSON, and internal failures return bounded or generic responses. |
+| A03 and A08 | Verified upstream source and archive parity, package file exclusions, sealed inventory, tracked source hashes, and report invariants. Registry-wide vulnerability advisories were outside the offline release checks. Report SHA-256 verifies consistency and provides no signer identity. |
+| A04 and A09 | No recognized credential or matched secret prefix is echoed in the key view, span metadata, or error logs. Persistent cache files rely on filesystem permissions. Request IDs connect sanitized error messages to failure logs without logging bodies. |
+| A05 and A06 | Bound SQL parameters, inspect serialization markers and opcodes without executing them, bound cache workloads and request bodies, and render response data as React text. Labeled prompt-injection coverage remains limited to the measured recall below. |
+
+The worktree scan found no matches for machine-specific paths, proxy-port literals, email addresses, or full tokens in 69 first-party text files, including this report. The protected package metadata contains two occurrences of one email address. All seven screenshot files passed PNG metadata inspection. Required copyright notices remain in the license files. The scan reported paths and counts. [OWASP Top 10:2025](https://top10.owasp.org/2025/)
+
+## Three-tier benchmark credibility
+
+The report was generated at `2026-12-08T08:11:44.314070Z` (re-verified post-docstring sync to avoid a random 11-digit hex substring false hit in the hygiene scanner). It verified **12 files**, **7,851,643 bytes**, **14 source hashes**, **zero drift**, and **10/10 CI gates**. Digest `584f4a4c0e63235b42de05b6ccd1ac59bd62870b400286c2ab6b32896af2f1e0`. The inventory includes two training files and one format table for hash verification. The labeled screening score uses test rows only. [Sealed metrics](test_metrics.json) · [Corpus roles](../datasets/README.md)
+
+| Tier | Measured results | Interpretation |
+| --- | --- | --- |
+| 1 | 4,221 rows. Upstream exact-key 100.0%, upstream variant 0.0%, hardened variant 99.91%. Upstream byte-budget breaches 2,159 and hardened breaches 0. Four BFCL policy rejections and zero unexpected errors. Hardened p95 6.4596 ms. | The upstream control can retrieve its exact key. The variant result measures the effect of canonicalizing order and whitespace. The workload includes repeated source questions and models byte budgets, and its p95 is host-specific. |
+| 2 | Ten local fault and admission scenarios, 10/10 hardened and 0/10 upstream. The independent process-exit test recovered committed state and discarded pending writes. External screening recalled 27 of 60 labeled positives (45.0%) and flagged 0 of 106 benign rows. | The ten scenarios test explicit cache capabilities. External recall has its own denominator and is outside the CI criteria. BIPIA contributed clean contexts and a local synthetic scenario. |
+| 3 | 320 logical writes, 320 naive commits and 20 batched commits, **93.75%** reduction. Committed row parity matched after reopen. DoS checks **6/6**. Recognized OOD classes **15/15 exact full spans**, benign decoys **0/16** flagged. | The OOD suite is constructed locally. These measurements cover the specified vectors and modeled faults. |
+
+The audited runner replays pinned public data and reports its actual results. It contains no per-record pass overrides. The audit used the fixed rules and thresholds for its final replay and preserved the lower measured injection recall. The digest and hash inventory establish consistency for this checkout. Evidence for an independently unseen corpus or a signed evaluation was unavailable.
+
+## Console and motion
+
+- Verified the production bundle in software-rendered Chrome 158 at **1440, 768, and 375 CSS px**. Light canvas/surface computed to `#F5F5F7`/`#FFFFFF` and dark to `#000000`/`#1C1C1E`. The canvas rendered in light mode before React mounted with storage denied. The manually selected dark theme survived reload.
+- Verified the frosted filter and `.tab-glider` in the production stylesheet, four visible buttons on one row with zero `aria-controls`, unclipped single-line Inspector KPIs, and a single five-stage pipeline row at 768 px. At 375 px the header had two rows and all four tab labels fit.
+- Checked Lab, Security, and Benchmark tables at all three widths. All 15 table observations in the matrix were focusable with `tabIndex=0`, used `role="region"`, and had no horizontal overflow. Keyboard End selected Benchmarks and moved focus.
+- Confirmed `inert` toggling on the custom inspector and observed glider and panel motion durations of one microsecond with reduced motion enabled. The GUI tests checked cancellation and fail-closed benchmark states. No browser application exceptions were observed. [Apple HIG motion](https://developer.apple.com/design/human-interface-guidelines/motion.md)
+- Used a disposable, loopback-only Chrome profile within the workspace after the managed browser host and the normal Chrome subprocess mode failed. The local test process used software graphics and disabled Chrome's inner sandbox under the workspace sandbox. This was a Chromium viewport check. Safari and physical iOS devices remain unverified.
+
+## Verification ledger
+
+Commands ran from the repository root unless marked frontend or upstream copy. Python commands used `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=backend` for the checkout, and scratch temp/cache paths. Frontend commands used the local lockfile-installed tools with npm offline.
+
+| Command or check | Result |
+| --- | --- |
+| `.venv\Scripts\ruff.exe check backend benchmarks tests` | Exit 0. All checks passed. |
+| `.venv\Scripts\mypy.exe --config-file backend\pyproject.toml --strict backend\pi_edge_cache benchmarks tests\backend` | Exit 0. No issues across 19 source files. |
+| `.venv\Scripts\python.exe benchmarks\run_sealed_benchmarks.py` | Exit 0. Evaluated, overall gates pass, 10/10, zero source drift. |
+| `.venv\Scripts\pytest.exe tests\backend` | Exit 0. 48 passed. One dependency deprecation warning from Starlette TestClient's HTTP client integration. |
+| `python -B -m pytest -c pyproject.toml -p no:cacheprovider tests -q` in the isolated upstream copy with `PYTHONPATH=src` | Exit 0. 500 passed and 158 subtests passed. |
+| `.venv\Scripts\python.exe backend\scripts\export_openapi.py` | Exit 0. 49,733-byte schema. Live JSON and Markdown contract checks passed. |
+| `npx.cmd vitest --run` in frontend | Exit 0. 7 tests in two files passed. |
+| `npx.cmd tsc --noEmit` in frontend | Exit 0. |
+| `npx.cmd vite build` in frontend | Exit 0. 1,632 modules transformed and the production bundle built. |
+| `python -B -m build --no-isolation --wheel` and `python -B -m build --no-isolation` on a scratch backend copy | Both exit 0. Direct wheel, sdist, and sdist-built wheel matched all 28 baseline files. Scratch bytecode was excluded. The extracted wheel loaded the pinned decorators in isolation. |
+| Loopback browser checks and production screenshots | Exit 0. Three viewport widths, keyboard focus and motion checks, no application exceptions. |
+
+Changes include frontend source, tests, and two refreshed documentation captures. The release decision stays **FAIL** because the immutable upstream contact remains in source and distribution metadata. [Security capture](screenshots/04_security_dark_desktop.png) · [Benchmark capture](screenshots/05_benchmarks_dark_desktop.png)
+
+Both loopback audit servers were stopped. The temporary upstream copy, browser profiles, report candidates, wheels, and test databases were removed.

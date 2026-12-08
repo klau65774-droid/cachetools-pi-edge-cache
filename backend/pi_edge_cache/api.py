@@ -22,6 +22,7 @@ from . import __version__
 from .api_models import (
     BenchmarksResponse,
     CustomInspectRequest,
+    ErrorResponse,
     HealthResponse,
     InspectResponse,
     LabSimulateRequest,
@@ -38,6 +39,11 @@ from .security import parse_json_document
 from .service import EdgeCacheWorkbenchService
 
 _LOGGER = logging.getLogger(__name__)
+_REQUEST_ID_HEADER = {"X-Request-Id": {"schema": {"type": "string", "pattern": "^[a-f0-9]{16}$"}}}
+
+
+def _error_schema(description: str) -> dict[str, Any]:
+    return {"model": ErrorResponse, "description": description, "headers": _REQUEST_ID_HEADER}
 
 
 def _error_response(
@@ -58,7 +64,8 @@ class _StrictJSONRequest(Request):
     async def json(self) -> Any:
         if not hasattr(self, "_json"):
             try:
-                self._json = parse_json_document((await self.body()).decode("utf-8"))
+                raw = await self.body()
+                self._json = parse_json_document(raw.decode("utf-8"), max_bytes=len(raw))
             except UnicodeDecodeError as exc:
                 raise HTTPException(400) from exc
             except PayloadValidationError as exc:
@@ -98,12 +105,20 @@ class BoundedBodyAndRequestIdMiddleware:
             status_code=413,
         )
 
-    def _content_length(self, headers: Headers) -> int | None:
+    def _content_length(self, headers: Headers, http_version: str) -> int | None:
         lengths = headers.getlist("content-length")
+        encodings = headers.getlist("transfer-encoding")
+        if encodings and (
+            http_version != "1.1"
+            or lengths
+            or len(encodings) != 1
+            or encodings[0].strip(" \t").lower() != "chunked"
+        ):
+            raise PayloadValidationError("Invalid request body framing", code="INVALID_CONTENT_LENGTH")
         if not lengths:
             return None
         value = lengths[0].encode("latin-1").strip(b" \t")
-        if len(lengths) != 1 or "transfer-encoding" in headers or not value.isdigit():
+        if len(lengths) != 1 or not value.isdigit():
             raise PayloadValidationError("Malformed Content-Length header", code="INVALID_CONTENT_LENGTH")
         digits = value.lstrip(b"0") or b"0"
         if len(digits) > len(str(self.max_request_bytes)) or int(digits) > self.max_request_bytes:
@@ -119,6 +134,8 @@ class BoundedBodyAndRequestIdMiddleware:
             chunk = msg.get("body", b"")
             if len(chunk) > self.max_request_bytes - len(body):
                 raise self._body_too_large()
+            if declared is not None and len(chunk) > declared - len(body):
+                raise PayloadValidationError("Content-Length does not match the body", code="INVALID_CONTENT_LENGTH")
             body.extend(chunk)
             if not msg.get("more_body", False):
                 break
@@ -145,7 +162,7 @@ class BoundedBodyAndRequestIdMiddleware:
 
         request_id = uuid.uuid4().hex[:16]
         scope.setdefault("state", {})["request_id"] = request_id
-        headers = Headers(scope=scope)
+        headers = Headers(raw=[(name.lower(), value) for name, value in scope["headers"]])
         started = False
 
         async def send_with_id(message: Message) -> None:
@@ -157,7 +174,7 @@ class BoundedBodyAndRequestIdMiddleware:
             await send(message)
 
         try:
-            admitted = await self._bounded_receive(receive, self._content_length(headers))
+            admitted = await self._bounded_receive(receive, self._content_length(headers, scope["http_version"]))
             if admitted is None:
                 return
             if scope["method"] == "OPTIONS" and "origin" in headers and "access-control-request-method" in headers:
@@ -198,6 +215,13 @@ def create_app(settings: PiCacheSettings | None = None) -> FastAPI:
             "Memory-bounded, thermally adaptive, crash-durable & admission-firewalled Raspberry Pi 4B (4 GB RAM) "
             "edge AI cache API built atop unmodified tkem/cachetools"
         ),
+        responses={
+            200: {"headers": _REQUEST_ID_HEADER},
+            400: _error_schema("Invalid request"),
+            413: _error_schema("Request body exceeds configured limit"),
+            422: _error_schema("Invalid body framing, JSON, or request fields"),
+            500: _error_schema("Unexpected server error"),
+        },
     )
 
     app.router.route_class = _StrictJSONRoute
@@ -213,12 +237,8 @@ def create_app(settings: PiCacheSettings | None = None) -> FastAPI:
         return _error_response(exc.status_code, exc.code, message, _req_id_from(request))
 
     @app.exception_handler(RequestValidationError)
-    async def _handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-        errors = exc.errors()
-        first = errors[0] if errors else {}
-        loc = ".".join(str(p) for p in first.get("loc", []))
-        reason = first.get("msg", "Invalid request")
-        return _error_response(422, "VALIDATION_ERROR", f"{loc}: {reason}" if loc else reason, _req_id_from(request))
+    async def _handle_validation_error(request: Request, _exc: RequestValidationError) -> JSONResponse:
+        return _error_response(422, "VALIDATION_ERROR", "Request fields failed validation", _req_id_from(request))
 
     @app.exception_handler(HTTPException)
     async def _handle_http_error(request: Request, exc: HTTPException) -> JSONResponse:
@@ -242,7 +262,10 @@ def create_app(settings: PiCacheSettings | None = None) -> FastAPI:
     def list_presets_route() -> PresetListResponse:
         return service.list_presets()
 
-    @app.post("/api/v1/inspect/preset", response_model=InspectResponse, tags=["inspector"])
+    @app.post(
+        "/api/v1/inspect/preset", response_model=InspectResponse, tags=["inspector"],
+        responses={404: _error_schema("Unknown cache preset")},
+    )
     def inspect_preset_route(body: PresetInspectRequest) -> InspectResponse:
         return service.inspect_preset(body.preset_id)
 

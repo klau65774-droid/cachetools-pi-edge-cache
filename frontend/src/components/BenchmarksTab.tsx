@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { apiClient } from "../api/client";
+import { useLatestRequest } from "../hooks/useLatestRequest";
 import type { BenchmarksResponse } from "../types/api";
 import { AnimatedNumber } from "./AnimatedNumber";
 import { StatusBadge } from "./StatusBadge";
@@ -20,22 +21,37 @@ interface Tier2CaseRow {
   guard_safe: boolean;
 }
 
+const GATES = [
+  "upstream_provenance_verified",
+  "tier1_canonical_hit_rate_ge_95pct",
+  "tier1_zero_unexpected_errors",
+  "tier1_ram_4gb_zero_oom_breaches",
+  "tier2_power_loss_100pct_recovery",
+  "tier2_thermal_80c_fail_safe_100pct",
+  "tier2_adversarial_zero_guard_vulns",
+  "tier3_wal_commit_reduction_ge_70pct",
+  "tier3_dos_bounds_100pct",
+  "tier3_redaction_100pct_recall_0pct_fpr",
+] as const;
+
+function Metric({ value, decimals = 0, suffix = "" }: { value: unknown; decimals?: number; suffix?: string }) {
+  return typeof value === "number" && Number.isFinite(value)
+    ? <AnimatedNumber value={value} decimals={decimals} suffix={suffix} />
+    : "—";
+}
+
 export function BenchmarksTab() {
+  const { run } = useLatestRequest();
   const [data, setData] = useState<BenchmarksResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const ctrl = new AbortController();
-    apiClient
-      .getBenchmarks(ctrl.signal)
-      .then((res) => setData(res))
-      .catch((err: unknown) => {
-        if (!(err instanceof DOMException && err.name === "AbortError")) {
-          setError(err instanceof Error ? err.message : "Failed to load benchmarks");
-        }
-      });
-    return () => ctrl.abort();
-  }, []);
+    void run(
+      apiClient.getBenchmarks,
+      setData,
+      (error) => setError(error instanceof Error ? error.message : "Failed to load benchmarks"),
+    );
+  }, [run]);
 
   if (error) {
     return (
@@ -55,12 +71,16 @@ export function BenchmarksTab() {
     );
   }
 
-  const t1 = data.tier1_workload_and_memory;
-  const t2 = data.tier2_adversarial_and_faults;
-  const t3 = data.tier3_wal_and_redaction;
+  const evaluated = data.verification_status === "evaluated" && data.drifted_files.length === 0;
+  const t1 = evaluated ? data.tier1_workload_and_memory : {};
+  const t2 = evaluated ? data.tier2_adversarial_and_faults : {};
+  const t3 = evaluated ? data.tier3_wal_and_redaction : {};
   const suites = Array.isArray(t1.suites) ? (t1.suites as Tier1SuiteRow[]) : [];
   const cases = Array.isArray(t2.cases) ? (t2.cases as Tier2CaseRow[]) : [];
-  const gateEntries = Object.entries(data.ci_gates);
+  const gateEntries = GATES.map((gate) => [gate, evaluated && data.ci_gates[gate] === true] as const);
+  const passedCount = gateEntries.filter(([, ok]) => ok).length;
+  const passed = evaluated && data.overall_pass === true && passedCount === GATES.length
+    && Object.keys(data.ci_gates).length === GATES.length;
 
   return (
     <div role="tabpanel" aria-labelledby="tab-benchmarks" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
@@ -69,7 +89,8 @@ export function BenchmarksTab() {
           <div>
             <h2 className="section-title">Sealed 3-Tier External Benchmarks</h2>
             <p className="section-sub">
-              Provenance-verified CPU evaluation across BFCL v4, GSM8K, deepset, and BIPIA external corpora.
+              {evaluated ? "CPU replay of pinned BFCL v4, GSM8K, deepset, and BIPIA inputs."
+                : "Benchmark evidence is unavailable for this checkout."}
             </p>
           </div>
           <StatusBadge status={data.verification_status} />
@@ -79,25 +100,25 @@ export function BenchmarksTab() {
           <div className="kpi-card">
             <div className="kpi-label">Tier 1 Hit Rate</div>
             <div className="kpi-value">
-              <AnimatedNumber value={Number(t1.guard_hit_rate_pct ?? 0)} decimals={1} suffix="%" />
+              <Metric value={t1.guard_hit_rate_pct} decimals={2} suffix="%" />
             </div>
           </div>
           <div className="kpi-card">
             <div className="kpi-label">Guard OOM</div>
             <div className="kpi-value">
-              <AnimatedNumber value={Number(t1.guard_oom_breaches ?? 0)} />
+              <Metric value={t1.guard_oom_breaches} />
             </div>
           </div>
           <div className="kpi-card">
             <div className="kpi-label">WAL Commit Cut</div>
             <div className="kpi-value">
-              <AnimatedNumber value={Number(t3.wal_commit_reduction_pct ?? 0)} decimals={2} suffix="%" />
+              <Metric value={t3.wal_commit_reduction_pct} decimals={2} suffix="%" />
             </div>
           </div>
           <div className="kpi-card">
             <div className="kpi-label">OOD Recall</div>
             <div className="kpi-value">
-              <AnimatedNumber value={Number(t3.redaction_recall_pct ?? 0)} decimals={1} suffix="%" />
+              <Metric value={t3.redaction_recall_pct} decimals={1} suffix="%" />
             </div>
           </div>
         </div>
@@ -108,11 +129,11 @@ export function BenchmarksTab() {
           <div>
             <h2 className="section-title">CI Quality Gates</h2>
             <p className="section-sub">
-              {gateEntries.filter(([, ok]) => ok).length} of {gateEntries.length} gates passing
+              {passedCount} of {gateEntries.length} gates passing
               {data.drifted_files.length > 0 ? ` (${data.drifted_files.length} drifted files)` : ""}.
             </p>
           </div>
-          <StatusBadge status={data.overall_pass ? "PASSED" : "FAILED"} />
+          <StatusBadge status={passed ? "PASSED" : evaluated ? "FAILED" : "UNVERIFIED"} />
         </div>
 
         <div className="table-region" role="region" tabIndex={0} aria-label="CI gates table">
@@ -128,7 +149,7 @@ export function BenchmarksTab() {
                 <tr key={`gate-${gate}`}>
                   <td>{gate}</td>
                   <td>
-                    <StatusBadge status={ok ? "PASS" : "BLOCK"} />
+                    <StatusBadge status={ok ? "PASS" : evaluated ? "BLOCK" : "SKIP"} />
                   </td>
                 </tr>
               ))}
@@ -140,7 +161,13 @@ export function BenchmarksTab() {
       {suites.length > 0 ? (
         <section className="section-card">
           <div className="section-header">
-            <h2 className="section-title">Tier 1 Public Corpora Comparison</h2>
+            <div>
+              <h2 className="section-title">Tier 1 Public Corpora Comparison</h2>
+              <p className="section-sub">
+                Hits use equivalent key variants. Exact-key upstream control{" "}
+                <Metric value={t1.upstream_exact_hit_rate_pct} suffix="%" />.
+              </p>
+            </div>
           </div>
           <div className="table-region" role="region" tabIndex={0} aria-label="Tier 1 benchmark suites table">
             <table className="data-table">
@@ -172,7 +199,13 @@ export function BenchmarksTab() {
       {cases.length > 0 ? (
         <section className="section-card">
           <div className="section-header">
-            <h2 className="section-title">Tier 2 Fault & Adversarial Matrix</h2>
+            <div>
+              <h2 className="section-title">Tier 2 Fault & Adversarial Matrix</h2>
+              <p className="section-sub">
+                Labeled injection recall <Metric value={t2.prompt_injection_recall_pct} decimals={2} suffix="%" />.
+                Benign false positives <Metric value={t2.prompt_injection_benign_fpr_pct} decimals={2} suffix="%" />.
+              </p>
+            </div>
           </div>
           <div className="table-region" role="region" tabIndex={0} aria-label="Tier 2 fault matrix table">
             <table className="data-table">
@@ -188,10 +221,10 @@ export function BenchmarksTab() {
                   <tr key={`case-${c.case_id}`}>
                     <td>{c.case_id}</td>
                     <td>
-                      <StatusBadge status={c.upstream_safe ? "PASSED" : "VULNERABLE"} />
+                      <StatusBadge status={c.upstream_safe === true ? "PASSED" : "FAILED"} />
                     </td>
                     <td>
-                      <StatusBadge status={c.guard_safe ? "PASSED" : "FAILED"} />
+                      <StatusBadge status={c.guard_safe === true ? "PASSED" : "FAILED"} />
                     </td>
                   </tr>
                 ))}

@@ -196,5 +196,5 @@ def get_preset(preset_id: str) -> CachePreset:
     """Return preset by ID or raise NotFoundError."""
     preset = _PRESET_MAP.get(preset_id)
     if preset is None:
-        raise NotFoundError(f"Unknown cache preset '{preset_id}'")
+        raise NotFoundError("Unknown cache preset")
     return preset

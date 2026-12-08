@@ -1,33 +1,43 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export function useLatestRequest() {
-  const seqRef = useRef(0);
   const ctrlRef = useRef<AbortController | null>(null);
+  const [loading, setLoading] = useState(false);
 
-  const run = useCallback(async <T,>(fn: (signal: AbortSignal) => Promise<T>): Promise<T | null> => {
+  const abortActive = useCallback(() => {
     ctrlRef.current?.abort();
+    ctrlRef.current = null;
+  }, []);
+
+  const cancel = useCallback(() => {
+    abortActive();
+    setLoading(false);
+  }, [abortActive]);
+
+  const run = useCallback(async <T,>(
+    request: (signal: AbortSignal) => Promise<T>,
+    onResult: (value: T) => void,
+    onError: (error: unknown) => void,
+  ): Promise<void> => {
+    abortActive();
     const ctrl = new AbortController();
     ctrlRef.current = ctrl;
-    const mySeq = ++seqRef.current;
+    setLoading(true);
 
     try {
-      const result = await fn(ctrl.signal);
-      if (mySeq !== seqRef.current) return null;
-      return result;
+      const result = await request(ctrl.signal);
+      if (!ctrl.signal.aborted) onResult(result);
     } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        return null;
+      if (!ctrl.signal.aborted) onError(err);
+    } finally {
+      if (ctrlRef.current === ctrl) {
+        ctrlRef.current = null;
+        setLoading(false);
       }
-      if (mySeq !== seqRef.current) return null;
-      throw err;
     }
-  }, []);
+  }, [abortActive]);
 
-  useEffect(() => {
-    return () => {
-      ctrlRef.current?.abort();
-    };
-  }, []);
+  useEffect(() => abortActive, [abortActive]);
 
-  return { run };
+  return { run, cancel, loading };
 }

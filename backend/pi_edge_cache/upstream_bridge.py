@@ -17,11 +17,12 @@ from typing import Any
 from .errors import UpstreamBaselineError
 
 _PINNED_META_SHA256 = "e717ed6ccf8d15ddbb75779f4b88a2db8eb651a7c60cdbfd6158de4ff97a6da2"
+_PINNED_META_FILE_SHA256 = "43f2add102df1845aeb861fb16debc91b20bc901b2e7e5c9a0ee37a17d234313"
 _PINNED_COMMIT = "e1d6511a04d61a819c61691965b5bbdc7511418c"
 _PINNED_REPO = "https://github.com/tkem/cachetools"
 _PINNED_LICENSE = "MIT"
 _PINNED_OWNER_TYPE = "User"
-_SUBMODULES = ("keys", "_cached", "_helpers", "func")
+_SUBMODULES = ("_decorator", "_descriptor", "_cached", "_cachedmethod", "func")
 
 _LOAD_LOCK = threading.Lock()
 _CACHED_MODULE: ModuleType | None = None
@@ -49,6 +50,7 @@ class UpstreamProbeResult:
 
     policy: str
     supported: bool
+    admitted: bool
     hit: bool
     evictions: int
     byte_footprint: int
@@ -88,7 +90,10 @@ def verify_upstream_provenance() -> UpstreamProvenance:
         raise UpstreamBaselineError("Failed to read pinned UPSTREAM_META.json")
 
     try:
-        meta = json.loads(meta_path.read_bytes().decode("utf-8"))
+        raw_meta = meta_path.read_bytes().replace(b"\r\n", b"\n")
+        if hashlib.sha256(raw_meta).hexdigest() != _PINNED_META_FILE_SHA256:
+            raise UpstreamBaselineError("UPSTREAM_META.json file digest mismatch")
+        meta = json.loads(raw_meta.decode("utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise UpstreamBaselineError(f"Failed to parse pinned UPSTREAM_META.json: {exc}") from exc
 
@@ -114,11 +119,10 @@ def verify_upstream_provenance() -> UpstreamProvenance:
     if not isinstance(files_meta, dict):
         raise UpstreamBaselineError("UPSTREAM_META.json files inventory invalid")
 
-    actual_files = {
-        p.relative_to(root).as_posix(): p
-        for p in root.rglob("*")
-        if p.is_file() and p.name != "UPSTREAM_META.json"
-    }
+    paths = list(root.rglob("*"))
+    if any(path.is_symlink() or path.is_junction() for path in paths):
+        raise UpstreamBaselineError("Upstream baseline contains a filesystem link")
+    actual_files = {p.relative_to(root).as_posix(): p for p in paths if p.is_file() and p != meta_path}
     if set(actual_files.keys()) != set(files_meta.keys()):
         raise UpstreamBaselineError("Upstream file set differs from pinned UPSTREAM_META.json")
 
@@ -154,48 +158,42 @@ def verify_upstream_provenance() -> UpstreamProvenance:
 
 
 def _load_pkg_isolated(pkg_dir: Path) -> ModuleType:
-    """Load cachetools package cleanly without mutating sys.path or ambient sys.modules."""
+    """Execute verified source under private names without touching ambient import state."""
+    suffix = hashlib.sha256(str(pkg_dir).encode("utf-8")).hexdigest()
+    namespace = f"{__package__}._upstream_cachetools_{suffix}"
+    loaded_names: list[str] = []
+
+    def register(name: str, path: Path, *, package: bool = False) -> ModuleType:
+        spec = importlib.util.spec_from_file_location(name, path, submodule_search_locations=[] if package else None)
+        if spec is None or spec.loader is None:
+            raise UpstreamBaselineError("Unable to construct ModuleSpec for upstream cachetools")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        loaded_names.append(name)
+        return module
+
+    def execute_source(module: ModuleType, path: Path) -> None:
+        # Compile the verified source directly so importlib never reads or writes a bytecode cache.
+        exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), module.__dict__)
+
     init_file = pkg_dir / "__init__.py"
-    if not init_file.is_file():
-        raise UpstreamBaselineError(f"Missing upstream __init__.py at {pkg_dir}")
-
-    spec = importlib.util.spec_from_file_location(
-        "cachetools",
-        str(init_file),
-        submodule_search_locations=[str(pkg_dir)],
-    )
-    if spec is None or spec.loader is None:
-        raise UpstreamBaselineError("Unable to construct ModuleSpec for upstream cachetools")
-
-    saved_entries: dict[str, ModuleType | None] = {}
-    tracked_names = ["cachetools", *(f"cachetools.{name}" for name in _SUBMODULES)]
-    for mod_name in tracked_names:
-        saved_entries[mod_name] = sys.modules.pop(mod_name, None)
-
-    prev_dont_write = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
     try:
-        root_mod = importlib.util.module_from_spec(spec)
-        sys.modules["cachetools"] = root_mod
-        spec.loader.exec_module(root_mod)
+        root_mod = register(namespace, init_file, package=True)
+        keys_path = pkg_dir / "keys.py"
+        keys_module = register(f"{namespace}.keys", keys_path)
+        execute_source(keys_module, keys_path)
+        root_mod.__dict__["keys"] = keys_module
+        execute_source(root_mod, init_file)
         for sub_name in _SUBMODULES:
             sub_path = pkg_dir / f"{sub_name}.py"
-            if sub_path.is_file():
-                full_name = f"cachetools.{sub_name}"
-                sub_spec = importlib.util.spec_from_file_location(full_name, str(sub_path))
-                if sub_spec is not None and sub_spec.loader is not None:
-                    sub_mod = importlib.util.module_from_spec(sub_spec)
-                    sys.modules[full_name] = sub_mod
-                    sub_spec.loader.exec_module(sub_mod)
-                    setattr(root_mod, sub_name, sub_mod)
+            sub_module = register(f"{namespace}.{sub_name}", sub_path)
+            execute_source(sub_module, sub_path)
+            setattr(root_mod, sub_name, sub_module)
         return root_mod
-    finally:
-        for mod_name in tracked_names:
-            sys.modules.pop(mod_name, None)
-            prev_mod = saved_entries[mod_name]
-            if prev_mod is not None:
-                sys.modules[mod_name] = prev_mod
-        sys.dont_write_bytecode = prev_dont_write
+    except BaseException:
+        for name in loaded_names:
+            del sys.modules[name]
+        raise
 
 
 def load_unmodified_cachetools() -> ModuleType:
@@ -222,6 +220,7 @@ def probe_upstream_cache(
     ram_used_mb: int,
     ram_cap_mb: int = 4096,
     soc_temp_c: float = 55.0,
+    thermal_crit_c: float = 80.0,
     ttl_seconds: float = 60.0,
     simulate_power_loss: bool = False,
     variant_key_payload: Any | None = None,
@@ -247,12 +246,16 @@ def probe_upstream_cache(
     failure_reason: str | None = None
     hit = False
     supported = True
+    admitted = False
+    recovered = False
     try:
         raw_key = ct.keys.hashkey(key_payload)
         cache[raw_key] = value_payload
+        admitted = True
         if simulate_power_loss:
             # Volatile in-memory upstream cache is completely lost on power cycle
-            cache.clear()
+            cache = factory()
+        recovered = raw_key in cache
         lookup_payload = variant_key_payload if variant_key_payload is not None else key_payload
         lookup_key = ct.keys.hashkey(lookup_payload)
         hit = lookup_key in cache
@@ -260,23 +263,26 @@ def probe_upstream_cache(
             failure_reason = "Volatile RAM cache wiped on power loss (0% recovery)"
         elif not hit and variant_key_payload is not None:
             failure_reason = "Non-canonical JSON whitespace/key-order caused cache miss"
-    except TypeError as exc:
+    except TypeError:
         supported = False
-        failure_reason = f"Upstream hashkey TypeError on unhashable nested structure: {exc}"
+        failure_reason = "Upstream hashkey TypeError on unhashable nested structure"
 
-    if (byte_footprint > max_bytes or ram_used_mb >= ram_cap_mb or soc_temp_c >= 80.0) and failure_reason is None:
-        failure_reason = "Count-based upstream maxsize ignores byte footprint, 4 GB RAM cap, and 80C thermal throttling"
+    if not admitted:
+        byte_footprint = 0
+    if (byte_footprint > max_bytes or ram_used_mb >= ram_cap_mb or soc_temp_c >= thermal_crit_c) and failure_reason is None:
+        failure_reason = "Count-based upstream maxsize does not enforce the configured byte, RAM, or thermal limits"
     ram_respected = byte_footprint <= max_bytes and ram_used_mb < ram_cap_mb
 
     elapsed_ms = round((time.perf_counter() - start) * 1000.0, 4)
     return UpstreamProbeResult(
         policy=policy,
         supported=supported,
+        admitted=admitted,
         hit=hit,
         evictions=0,
         byte_footprint=byte_footprint,
         ram_budget_respected=ram_respected,
-        crash_recovery_pct=0.0 if simulate_power_loss else 100.0,
+        crash_recovery_pct=100.0 if recovered else 0.0,
         redacted_count=0,
         admission_blocked=False,
         latency_ms=elapsed_ms,

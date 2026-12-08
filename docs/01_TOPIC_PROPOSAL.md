@@ -17,7 +17,7 @@ On a 4 GB Raspberry Pi 4B running local quantized language/vision models or tool
 | Repository | `tkem/cachetools` (<https://github.com/tkem/cachetools>) |
 | Owner Type | `User` (`tkem`, individual maintainer — strictly outside `org_blocklist.txt`) |
 | Pinned Commit | `e1d6511a04d61a819c61691965b5bbdc7511418c` |
-| License | MIT (`Copyright (c) 2014-2026 Thomas Kemmer`) |
+| License | MIT. Original notice is preserved in the upstream LICENSE. |
 | Footprint & Activity | 769 KB repo (< 3 MB), 2,798 stars, pushed 2026-12-01, pure Python, 500/500 upstream tests passing |
 
 ## 3. Concrete Upstream Bottlenecks & Security Gaps

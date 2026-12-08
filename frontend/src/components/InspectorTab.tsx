@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiClient } from "../api/client";
 import { useLatestRequest } from "../hooks/useLatestRequest";
 import type { CachePolicy, InspectResponse, PresetSummary } from "../types/api";
@@ -12,12 +12,12 @@ const DEFAULT_CUSTOM_KEY = '{"tool":"get_weather","args":{"city":"Taipei","units
 const DEFAULT_CUSTOM_VAL = '{"temp_c":22.4,"condition":"clear"}';
 
 export function InspectorTab() {
-  const { run } = useLatestRequest();
+  const { run, loading } = useLatestRequest();
+  const hasStartedInspection = useRef(false);
   const [presets, setPresets] = useState<PresetSummary[]>([]);
   const [selectedPresetId, setSelectedPresetId] = useState<string>("");
   const [result, setResult] = useState<InspectResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
 
   const [customOpen, setCustomOpen] = useState(false);
   const [policy, setPolicy] = useState<CachePolicy>("lru");
@@ -29,6 +29,18 @@ export function InspectorTab() {
   const [socTempC, setSocTempC] = useState(55);
   const [powerLoss, setPowerLoss] = useState(false);
 
+  const handleSelectPreset = useCallback((presetId: string) => {
+    hasStartedInspection.current = true;
+    setSelectedPresetId(presetId);
+    setError(null);
+    setResult(null);
+    void run(
+      (signal) => apiClient.inspectPreset(presetId, signal),
+      setResult,
+      (error) => setError(error instanceof Error ? error.message : "Preset inspection failed"),
+    );
+  }, [run]);
+
   useEffect(() => {
     let active = true;
     const ctrl = new AbortController();
@@ -37,21 +49,7 @@ export function InspectorTab() {
       .then((res) => {
         if (!active) return;
         setPresets(res.presets);
-        if (res.presets.length > 0) {
-          const first = res.presets[0].id;
-          setSelectedPresetId(first);
-          setLoading(true);
-          run((sig) => apiClient.inspectPreset(first, sig))
-            .then((insp) => {
-              if (active && insp) setResult(insp);
-            })
-            .catch((e: unknown) => {
-              if (active) setError(e instanceof Error ? e.message : "Inspection failed");
-            })
-            .finally(() => {
-              if (active) setLoading(false);
-            });
-        }
+        if (res.presets.length > 0 && !hasStartedInspection.current) handleSelectPreset(res.presets[0].id);
       })
       .catch((e: unknown) => {
         if (active && !(e instanceof DOMException && e.name === "AbortError")) {
@@ -62,50 +60,21 @@ export function InspectorTab() {
       active = false;
       ctrl.abort();
     };
-  }, [run]);
+  }, [handleSelectPreset]);
 
-  const handleSelectPreset = async (presetId: string) => {
-    setSelectedPresetId(presetId);
-    setError(null);
-    setLoading(true);
-    try {
-      const insp = await run((sig) => apiClient.inspectPreset(presetId, sig));
-      if (insp) setResult(insp);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Preset inspection failed");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleRunCustom = async (e: React.FormEvent) => {
+  const handleRunCustom = (e: React.FormEvent) => {
     e.preventDefault();
+    hasStartedInspection.current = true;
+    setSelectedPresetId("");
+    setResult(null);
     setError(null);
-    setLoading(true);
-    let parsedKey: unknown = keyInput;
-    let parsedVal: unknown = valueInput;
-    try {
-      if (keyInput.trim().startsWith("{") || keyInput.trim().startsWith("[")) {
-        parsedKey = JSON.parse(keyInput);
-      }
-    } catch {
-      parsedKey = keyInput;
-    }
-    try {
-      if (valueInput.trim().startsWith("{") || valueInput.trim().startsWith("[")) {
-        parsedVal = JSON.parse(valueInput);
-      }
-    } catch {
-      parsedVal = valueInput;
-    }
-
-    try {
-      const insp = await run((sig) =>
+    void run(
+      (sig) =>
         apiClient.inspectCustom(
           {
             policy,
-            key_payload: parsedKey,
-            value_payload: parsedVal,
+            key_payload: keyInput,
+            value_payload: valueInput,
             max_bytes: maxBytes,
             ram_used_mb: ramUsedMb,
             soc_temp_c: socTempC,
@@ -114,16 +83,9 @@ export function InspectorTab() {
           },
           sig,
         ),
-      );
-      if (insp) {
-        setSelectedPresetId("");
-        setResult(insp);
-      }
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Custom inspection failed");
-    } finally {
-      setLoading(false);
-    }
+      setResult,
+      (error) => setError(error instanceof Error ? error.message : "Custom inspection failed"),
+    );
   };
 
   const handleClearCustom = () => {
@@ -193,7 +155,7 @@ export function InspectorTab() {
             <div className="kpi-card">
               <div className="kpi-label">WAL Recovery</div>
               <div className="kpi-value">
-                <AnimatedNumber value={result.hardened_guard.crash_recovery_pct} suffix="%" />
+                {result.hardened_guard.admitted ? <AnimatedNumber value={result.hardened_guard.crash_recovery_pct} suffix="%" /> : "—"}
               </div>
             </div>
           </section>
@@ -257,7 +219,7 @@ export function InspectorTab() {
               <div className="stat-list">
                 <div className="stat-row">
                   <span className="stat-k">Lookup Hit</span>
-                  <span className="stat-v">{result.hardened_guard.hit ? "HIT" : "BLOCKED"}</span>
+                  <span className="stat-v">{result.hardened_guard.hit ? "HIT" : result.hardened_guard.status_label === "BLOCKED" ? "BLOCKED" : "MISS"}</span>
                 </div>
                 <div className="stat-row">
                   <span className="stat-k">Redacted Spans</span>
@@ -265,7 +227,7 @@ export function InspectorTab() {
                 </div>
                 <div className="stat-row">
                   <span className="stat-k">Crash Recovery</span>
-                  <span className="stat-v">{result.hardened_guard.crash_recovery_pct}%</span>
+                  <span className="stat-v">{result.hardened_guard.admitted ? result.hardened_guard.crash_recovery_pct + "%" : "—"}</span>
                 </div>
                 <div className="stat-row">
                   <span className="stat-k">Latency</span>

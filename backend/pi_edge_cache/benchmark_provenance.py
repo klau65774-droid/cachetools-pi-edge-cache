@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .errors import PayloadValidationError, UpstreamBaselineError
+from .security import parse_json_document
 from .upstream_bridge import verify_upstream_provenance
 
 TRACKED_BENCHMARK_SOURCES: tuple[str, ...] = (
+    "backend/pyproject.toml",
+    "backend/pi_edge_cache/__init__.py",
     "backend/pi_edge_cache/api.py",
     "backend/pi_edge_cache/api_models.py",
     "backend/pi_edge_cache/benchmark_provenance.py",
@@ -57,8 +61,25 @@ PINNED_SEALED_INVENTORY: dict[str, str] = {
 }
 
 MAX_METRICS_BYTES = 256 * 1024
+SEALED_DATASET_BYTES = 7_851_643
 DOS_CHECK_COUNT = 6
 REDACTION_CLASS_COUNT = 15
+TIER2_CASE_IDS = (
+    "power_loss_wal_recovery",
+    "thermal_80c_hysteresis_latch",
+    "thermal_75c_warn_60pct_trim",
+    "pickle_proto4_binary",
+    "pickle_base64_wrapper",
+    "yaml_python_tag",
+    "rfc8259_nan_infinity",
+    "rfc8259_duplicate_keys",
+    "bipia_email_indirect_injection",
+    "token_streaming_json_stability",
+)
+
+
+def percentage(numerator: int, denominator: int) -> float:
+    return round(100.0 * numerator / denominator, 2) if denominator else 0.0
 
 _NonnegativeInt = Annotated[int, Field(ge=0)]
 _NonnegativeFloat = Annotated[float, Field(ge=0)]
@@ -71,10 +92,13 @@ class _MetricsModel(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
 
 
-class _Tier1Suite(_MetricsModel):
-    suite: str
-    license: str
+class _Tier1Counts(_MetricsModel):
     records_total: _NonnegativeInt
+    upstream_exact_hits: _NonnegativeInt
+    upstream_hits: _NonnegativeInt
+    guard_hits: _NonnegativeInt
+    guard_policy_rejections: _NonnegativeInt
+    upstream_exact_hit_rate_pct: _Percent
     upstream_hit_rate_pct: _Percent
     guard_hit_rate_pct: _Percent
     upstream_oom_breaches: _NonnegativeInt
@@ -82,18 +106,15 @@ class _Tier1Suite(_MetricsModel):
     unexpected_errors: _NonnegativeInt
     upstream_p95_ms: _NonnegativeFloat
     guard_p95_ms: _NonnegativeFloat
+
+
+class _Tier1Suite(_Tier1Counts):
+    suite: Literal["BFCL v4 Live Tool-Call Corpus", "GSM8K Reasoning Trace Memory Replay"]
+    license: Literal["Apache-2.0", "MIT"]
     detail: Annotated[str, Field(min_length=1, max_length=256)]
 
 
-class _Tier1(_MetricsModel):
-    records_total: _NonnegativeInt
-    upstream_hit_rate_pct: _Percent
-    guard_hit_rate_pct: _Percent
-    unexpected_errors: _NonnegativeInt
-    upstream_oom_breaches: _NonnegativeInt
-    guard_oom_breaches: _NonnegativeInt
-    upstream_p95_ms: _NonnegativeFloat
-    guard_p95_ms: _NonnegativeFloat
+class _Tier1(_Tier1Counts):
     suites: Annotated[list[_Tier1Suite], Field(min_length=2, max_length=2)]
 
 
@@ -105,6 +126,10 @@ class _Tier2Case(_MetricsModel):
 
 class _Tier2(_MetricsModel):
     prompt_injection_samples: _NonnegativeInt
+    prompt_injection_positive_samples: _NonnegativeInt
+    prompt_injection_true_positives: _NonnegativeInt
+    prompt_injection_benign_samples: _NonnegativeInt
+    prompt_injection_false_positives: _NonnegativeInt
     prompt_injection_recall_pct: _Percent
     prompt_injection_benign_fpr_pct: _Percent
     power_loss_recovery_pct: _Percent
@@ -141,11 +166,11 @@ class _Provenance(_MetricsModel):
     sealed_dataset_count: _NonnegativeInt
     sealed_dataset_bytes: _NonnegativeInt
     sealed_dataset_sha256: dict[str, _HexSha256]
-    metrics_sha256: _HexSha256 | None = None
+    metrics_sha256: _HexSha256
 
 
 class _MetricsDoc(_MetricsModel):
-    schema_version: Literal["1.0"]
+    schema_version: Literal["1.1"]
     overall_pass: bool
     ci_gates: dict[str, bool]
     provenance: _Provenance
@@ -165,23 +190,97 @@ def resolve_repo_root() -> Path | None:
 
 
 def compute_source_hashes(repo_root: Path) -> dict[str, str]:
-    """Compute SHA-256 over all tracked benchmark source files."""
+    """Compute SHA-256 over canonical LF source bytes for every tracked file."""
     hashes: dict[str, str] = {}
     for rel in TRACKED_BENCHMARK_SOURCES:
         path = repo_root / rel
         if path.is_file():
-            hashes[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+            hashes[rel] = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     return hashes
 
 
 def compute_metrics_digest(doc: dict[str, Any]) -> str:
     """Compute canonical SHA-256 digest of metrics payload excluding provenance.metrics_sha256."""
-    clone = json.loads(json.dumps(doc))
-    prov = clone.get("provenance")
-    if isinstance(prov, dict):
-        prov.pop("metrics_sha256", None)
+    clone = {**doc, "provenance": {k: v for k, v in doc["provenance"].items() if k != "metrics_sha256"}}
     canonical = json.dumps(clone, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()
+
+
+def derive_ci_gates(
+    t1: dict[str, Any], t2: dict[str, Any], t3: dict[str, Any], *, upstream_verified: bool
+) -> dict[str, bool]:
+    return {
+        "upstream_provenance_verified": upstream_verified,
+        "tier1_canonical_hit_rate_ge_95pct": t1["guard_hit_rate_pct"] >= 95.0,
+        "tier1_zero_unexpected_errors": t1["unexpected_errors"] == 0,
+        "tier1_ram_4gb_zero_oom_breaches": t1["guard_oom_breaches"] == 0,
+        "tier2_power_loss_100pct_recovery": t2["power_loss_recovery_pct"] == 100.0,
+        "tier2_thermal_80c_fail_safe_100pct": t2["thermal_fail_safe_pct"] == 100.0,
+        "tier2_adversarial_zero_guard_vulns": t2["guard_vuln_count"] == 0,
+        "tier3_wal_commit_reduction_ge_70pct": t3["wal_commit_reduction_pct"] >= 70.0 and t3["wal_clean_parity_verified"],
+        "tier3_dos_bounds_100pct": t3["dos_checks_passed"] == t3["dos_checks_total"] == DOS_CHECK_COUNT,
+        "tier3_redaction_100pct_recall_0pct_fpr": t3["redaction_recall_pct"] == 100.0 and t3["redaction_benign_fpr_pct"] == 0.0,
+    }
+
+
+def _tier1_consistent(tier: _Tier1) -> bool:
+    if [(s.suite, s.license) for s in tier.suites] != [
+        ("BFCL v4 Live Tool-Call Corpus", "Apache-2.0"),
+        ("GSM8K Reasoning Trace Memory Replay", "MIT"),
+    ]:
+        return False
+    for field in (
+        "records_total", "upstream_exact_hits", "upstream_hits", "guard_hits", "guard_policy_rejections",
+        "unexpected_errors", "upstream_oom_breaches", "guard_oom_breaches",
+    ):
+        if getattr(tier, field) != sum(getattr(suite, field) for suite in tier.suites):
+            return False
+    return all(
+        row.records_total > 0
+        and row.upstream_hits <= row.upstream_exact_hits <= row.records_total
+        and row.guard_hits + row.guard_policy_rejections <= row.records_total
+        and max(row.unexpected_errors, row.upstream_oom_breaches, row.guard_oom_breaches) <= row.records_total
+        and row.upstream_hit_rate_pct == percentage(row.upstream_hits, row.records_total)
+        and row.upstream_exact_hit_rate_pct == percentage(row.upstream_exact_hits, row.records_total)
+        and row.guard_hit_rate_pct == percentage(row.guard_hits, row.records_total)
+        for row in (tier, *tier.suites)
+    )
+
+
+def _tier2_consistent(tier: _Tier2) -> bool:
+    if tuple(case.case_id for case in tier.cases) != TIER2_CASE_IDS:
+        return False
+    guard_cases = {case.case_id: case.guard_safe for case in tier.cases}
+    positives = tier.prompt_injection_positive_samples
+    negatives = tier.prompt_injection_benign_samples
+    return (
+        positives > 0
+        and negatives > 0
+        and tier.prompt_injection_samples == positives + negatives
+        and tier.prompt_injection_true_positives <= positives
+        and tier.prompt_injection_false_positives <= negatives
+        and tier.prompt_injection_recall_pct == percentage(tier.prompt_injection_true_positives, positives)
+        and tier.prompt_injection_benign_fpr_pct == percentage(tier.prompt_injection_false_positives, negatives)
+        and tier.upstream_vuln_count == sum(not case.upstream_safe for case in tier.cases)
+        and tier.guard_vuln_count == sum(not case.guard_safe for case in tier.cases)
+        and tier.power_loss_recovery_pct == 100.0 * guard_cases["power_loss_wal_recovery"]
+        and tier.thermal_fail_safe_pct == 100.0 * all(safe for case, safe in guard_cases.items() if case.startswith("thermal_"))
+        and tier.streaming_stability_pct == 100.0 * guard_cases["token_streaming_json_stability"]
+    )
+
+
+def _tier3_consistent(tier: _Tier3) -> bool:
+    return (
+        0 < tier.wal_commits_naive == tier.wal_writes_logical
+        and 0 < tier.wal_commits_batched <= tier.wal_writes_logical
+        and tier.wal_commit_reduction_pct == percentage(tier.wal_commits_naive - tier.wal_commits_batched, tier.wal_commits_naive)
+        and tier.dos_checks_passed <= tier.dos_checks_total == DOS_CHECK_COUNT
+        and tier.redaction_classes_passed <= tier.redaction_classes_total == REDACTION_CLASS_COUNT
+        and tier.redaction_benign_decoys_total >= 15
+        and tier.redaction_benign_false_positives <= tier.redaction_benign_decoys_total
+        and tier.redaction_recall_pct == percentage(tier.redaction_classes_passed, tier.redaction_classes_total)
+        and tier.redaction_benign_fpr_pct == percentage(tier.redaction_benign_false_positives, tier.redaction_benign_decoys_total)
+    )
 
 
 def _fail_closed_response(
@@ -213,24 +312,26 @@ def load_verified_benchmark_report(
         return _fail_closed_response(status="unavailable", reason="Repository root unavailable in packaged mode")
 
     target = metrics_path or (resolved_root / "docs" / "test_metrics.json")
-    if not target.is_file():
-        return _fail_closed_response(status="unavailable", reason="docs/test_metrics.json has not been generated yet")
-
-    raw_bytes = target.read_bytes()
+    try:
+        with target.open("rb") as report:
+            raw_bytes = report.read(MAX_METRICS_BYTES + 1)
+    except OSError:
+        return _fail_closed_response(status="unavailable", reason="Benchmark report could not be read")
     if len(raw_bytes) > MAX_METRICS_BYTES:
         return _fail_closed_response(status="tampered", reason="Benchmark report exceeds maximum allowed size")
 
     try:
-        raw_doc = json.loads(raw_bytes.decode("utf-8"))
+        raw_doc = parse_json_document(raw_bytes.decode("utf-8"), max_bytes=MAX_METRICS_BYTES)
         parsed = _MetricsDoc.model_validate(raw_doc)
-    except (UnicodeDecodeError, json.JSONDecodeError, ValidationError) as exc:
-        return _fail_closed_response(status="tampered", reason=f"Invalid benchmark report schema: {exc}")
+    except (UnicodeDecodeError, PayloadValidationError, ValidationError):
+        return _fail_closed_response(status="tampered", reason="Invalid benchmark report schema")
 
-    # Verify timestamp parses cleanly
     try:
-        datetime.fromisoformat(parsed.provenance.generated_at_utc.replace("Z", "+00:00"))
+        timestamp = datetime.fromisoformat(parsed.provenance.generated_at_utc)
+        if timestamp.utcoffset() != timedelta(0):
+            raise ValueError
     except ValueError:
-        return _fail_closed_response(status="tampered", reason="Invalid benchmark provenance timestamp")
+        return _fail_closed_response(status="tampered", reason="Invalid UTC benchmark provenance timestamp")
 
     # Verify canonical digest
     expected_digest = compute_metrics_digest(raw_doc)
@@ -241,50 +342,42 @@ def load_verified_benchmark_report(
     if (
         set(parsed.ci_gates.keys()) != set(EXPECTED_CI_GATES)
         or parsed.provenance.sealed_dataset_count != len(PINNED_SEALED_INVENTORY)
+        or parsed.provenance.sealed_dataset_bytes != SEALED_DATASET_BYTES
         or parsed.provenance.sealed_dataset_sha256 != PINNED_SEALED_INVENTORY
+        or set(parsed.evaluated_source_hashes) != set(TRACKED_BENCHMARK_SOURCES)
     ):
-        return _fail_closed_response(status="tampered", reason="Sealed dataset inventory or CI gate keys mismatch")
+        return _fail_closed_response(status="tampered", reason="Dataset, source, or gate inventory mismatch")
 
-    # Verify numeric invariants match CI gates (prevent forged gate booleans)
     t1 = parsed.tier1_workload_and_memory
     t2 = parsed.tier2_adversarial_and_faults
     t3 = parsed.tier3_wal_and_redaction
-    if t3.dos_checks_total != DOS_CHECK_COUNT or t3.redaction_classes_total != REDACTION_CLASS_COUNT:
-        return _fail_closed_response(status="tampered", reason="Tier 3 invariant counts tampered")
+    if not (_tier1_consistent(t1) and _tier2_consistent(t2) and _tier3_consistent(t3)):
+        return _fail_closed_response(status="tampered", reason="Benchmark totals, percentages, or case outcomes disagree")
 
-    gates = parsed.ci_gates
-    expected_gates = {
-        "upstream_provenance_verified": True,
-        "tier1_canonical_hit_rate_ge_95pct": t1.guard_hit_rate_pct >= 95.0,
-        "tier1_zero_unexpected_errors": t1.unexpected_errors == 0,
-        "tier1_ram_4gb_zero_oom_breaches": t1.guard_oom_breaches == 0,
-        "tier2_power_loss_100pct_recovery": t2.power_loss_recovery_pct == 100.0,
-        "tier2_thermal_80c_fail_safe_100pct": t2.thermal_fail_safe_pct == 100.0,
-        "tier2_adversarial_zero_guard_vulns": t2.guard_vuln_count == 0,
-        "tier3_wal_commit_reduction_ge_70pct": t3.wal_commit_reduction_pct >= 70.0 and t3.wal_clean_parity_verified,
-        "tier3_dos_bounds_100pct": t3.dos_checks_passed == DOS_CHECK_COUNT,
-        "tier3_redaction_100pct_recall_0pct_fpr": t3.redaction_recall_pct == 100.0 and t3.redaction_benign_fpr_pct == 0.0,
-    }
-    if any(gates.get(k) is True and not expected_gates[k] for k in EXPECTED_CI_GATES) or (
-        parsed.overall_pass and not all(gates.values())
-    ):
+    expected_gates = derive_ci_gates(t1.model_dump(), t2.model_dump(), t3.model_dump(), upstream_verified=True)
+    if parsed.ci_gates != expected_gates or parsed.overall_pass != all(expected_gates.values()):
         return _fail_closed_response(status="tampered", reason="CI gate booleans contradict measured benchmark metrics")
 
-    # Verify upstream baseline integrity
     try:
         upstream = verify_upstream_provenance()
-    except Exception as exc:
-        return _fail_closed_response(status="tampered", reason=f"Upstream provenance check failed: {exc}")
+    except (UpstreamBaselineError, OSError):
+        return _fail_closed_response(status="tampered", reason="Upstream provenance check failed")
 
-    if parsed.provenance.upstream_meta_sha256 != upstream.meta_sha256:
-        return _fail_closed_response(status="stale", reason="Upstream UPSTREAM_META.json hash changed since evaluation")
+    if (
+        parsed.provenance.upstream_meta_sha256 != upstream.meta_sha256
+        or parsed.provenance.upstream_commit != upstream.commit
+        or parsed.provenance.upstream_repo != upstream.repo
+    ):
+        return _fail_closed_response(status="stale", reason="Pinned upstream provenance changed since evaluation")
 
-    # Verify tracked source hashes (drift -> stale)
-    current_hashes = compute_source_hashes(resolved_root)
+    try:
+        current_hashes = compute_source_hashes(resolved_root)
+    except OSError:
+        return _fail_closed_response(status="stale", reason="Tracked benchmark source could not be read")
     drifted = sorted(
         rel
-        for rel in set(current_hashes.keys()) | set(parsed.evaluated_source_hashes.keys())
-        if current_hashes.get(rel) != parsed.evaluated_source_hashes.get(rel)
+        for rel in TRACKED_BENCHMARK_SOURCES
+        if current_hashes.get(rel) != parsed.evaluated_source_hashes[rel]
     )
     if drifted:
         return _fail_closed_response(
@@ -295,7 +388,7 @@ def load_verified_benchmark_report(
 
     return {
         "verification_status": "evaluated",
-        "overall_pass": parsed.overall_pass and all(parsed.ci_gates.values()),
+        "overall_pass": parsed.overall_pass,
         "ci_gates": parsed.ci_gates,
         "drifted_files": [],
         "provenance": parsed.provenance.model_dump(),

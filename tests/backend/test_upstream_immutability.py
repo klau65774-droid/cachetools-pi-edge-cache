@@ -67,8 +67,11 @@ def test_upstream_probe_exposes_unhashable_nested_dict_and_power_loss_gaps() -> 
 
 def test_cold_concurrent_loader_preserves_ambient_module_identity() -> None:
     code = """
+import importlib
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event
 from types import ModuleType
 
 from pi_edge_cache.upstream_bridge import load_unmodified_cachetools
@@ -79,11 +82,36 @@ sys.modules['cachetools'] = ambient
 sys.modules['cachetools.keys'] = ambient_keys
 path_before = list(sys.path)
 flags_before = sys.dont_write_bytecode
+reading_source = Event()
+continue_load = Event()
+original_read = Path.read_bytes
+
+def observe_actual_load(path):
+    if path.name == '__init__.py' and path.parent.name == 'cachetools':
+        reading_source.set()
+        assert continue_load.wait(5)
+    return original_read(path)
+
+from pi_edge_cache import upstream_bridge
+original_verify = upstream_bridge.verify_upstream_provenance
+def verify_then_observe():
+    result = original_verify()
+    Path.read_bytes = observe_actual_load
+    return result
+upstream_bridge.verify_upstream_provenance = verify_then_observe
 
 with ThreadPoolExecutor(max_workers=8) as executor:
+    first_load = executor.submit(load_unmodified_cachetools)
+    try:
+        assert reading_source.wait(5)
+        assert importlib.import_module('cachetools') is ambient
+        assert sys.modules['cachetools.keys'] is ambient_keys
+        assert sys.dont_write_bytecode is flags_before
+    finally:
+        continue_load.set()
+    first = first_load.result(timeout=5)
     loaded = list(executor.map(lambda _: load_unmodified_cachetools(), range(24)))
 
-first = loaded[0]
 assert all(mod is first for mod in loaded)
 assert first is not ambient
 assert first.keys is not ambient_keys
@@ -94,6 +122,8 @@ assert sys.dont_write_bytecode is flags_before
 c = first.LRUCache(maxsize=4)
 c['a'] = 1
 assert c['a'] == 1
+assert first.cached(c)(lambda: 2)() == 2
+assert first.func.lru_cache(4)(lambda: 3)() == 3
 """
     result = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=15, check=False)
     assert result.returncode == 0, result.stderr
@@ -116,3 +146,13 @@ def test_wheel_resolution_prefers_embedded_baseline(tmp_path: Path, monkeypatch:
     assert resolve_upstream_dir() == (bundled.resolve(), "wheel")
     with pytest.raises(UpstreamBaselineError, match="UPSTREAM_META"):
         verify_upstream_provenance()
+
+
+def test_failed_private_import_removes_partial_modules(tmp_path: Path) -> None:
+    (tmp_path / "__init__.py").write_text("def (", encoding="utf-8")
+    (tmp_path / "keys.py").write_text("", encoding="utf-8")
+    before = {name for name in sys.modules if name.startswith("pi_edge_cache._upstream_cachetools_")}
+    with pytest.raises(SyntaxError):
+        upstream_bridge._load_pkg_isolated(tmp_path)
+    assert {name for name in sys.modules if name.startswith("pi_edge_cache._upstream_cachetools_")} == before
+    assert not list(tmp_path.glob("__pycache__"))

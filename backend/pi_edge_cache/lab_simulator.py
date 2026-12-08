@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
+import json
 import random
 import tempfile
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -65,6 +66,9 @@ def run_pi4b_lab_simulation(
     batch_size: int = 8,
     inject_power_loss: bool = True,
     seed: int = 42,
+    thermal_warn_c: float = 75.0,
+    thermal_crit_c: float = 80.0,
+    thermal_hysteresis_c: float = 72.0,
 ) -> LabSimulationSummary:
     """Simulate a realistic Raspberry Pi 4B 4 GB inference workload with thermal ramp and crash recovery."""
     rng = random.Random(seed)
@@ -77,19 +81,22 @@ def run_pi4b_lab_simulation(
     }
     upstream_cache = upstream_cls[policy]()
 
-    with tempfile.TemporaryDirectory(prefix="pi_edge_cache_lab_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="pi_edge_cache_lab_") as tmpdir, ExitStack() as cleanup:
         wal_path = Path(tmpdir) / "lab_wal.sqlite3"
         guard = PiEdgeCache(
             policy=policy,
             max_bytes=max_bytes,
             ram_cap_mb=ram_budget_mb,
-            thermal_warn_c=75.0,
-            thermal_crit_c=80.0,
-            thermal_hysteresis_c=72.0,
+            thermal_warn_c=thermal_warn_c,
+            thermal_crit_c=thermal_crit_c,
+            thermal_hysteresis_c=thermal_hysteresis_c,
             ttl_seconds=300.0,
             wal_path=wal_path,
             wal_batch_size=batch_size,
         )
+        cleanup.callback(guard.close)
+        wal = guard.wal
+        assert wal is not None
 
         # Synthetic Zipf-like repeated prompt keys (with equivalent whitespace/key-order variants)
         pool_size = max(6, workload_size // 3)
@@ -100,20 +107,21 @@ def run_pi4b_lab_simulation(
         guard_oom_breaches = 0
         steps: list[LabStepTelemetry] = []
         crash_step = workload_size // 2
+        peak_step = max(1, round(workload_size * 0.65))
         guard_recovered = 0
         committed_before_crash = 0
+        upstream_before_crash = 0
 
         for idx in range(1, workload_size + 1):
-            progress = idx / max(1, workload_size)
+            progress = idx / workload_size
             # Ramp up to peak_temp_c around 65% of run, then cool down below hysteresis
-            if progress <= 0.65:
-                soc_temp = initial_temp_c + (peak_temp_c - initial_temp_c) * (progress / 0.65)
+            if idx <= peak_step:
+                soc_temp = initial_temp_c + (peak_temp_c - initial_temp_c) * idx / peak_step
             else:
-                cool_ratio = (progress - 0.65) / 0.35
-                soc_temp = peak_temp_c - (peak_temp_c - 64.0) * cool_ratio
+                cool_ratio = (idx - peak_step) / (workload_size - peak_step)
+                soc_temp = peak_temp_c - (peak_temp_c - min(initial_temp_c, 64.0)) * cool_ratio
 
             ram_used = int(ram_budget_mb * (0.58 + 0.36 * (1.0 - abs(progress - 0.55) * 1.4)))
-            ram_used = max(1024, min(ram_budget_mb + 128, ram_used))
 
             item_id = rng.randrange(pool_size)
             # Reordered dict keys on repeated lookups to demonstrate canonical key normalization
@@ -127,14 +135,14 @@ def run_pi4b_lab_simulation(
             now_ts = float(idx)
 
             event = "lookup_or_admit"
-            # Upstream baseline probe (string key since upstream hashkey crashes on nested dict)
-            up_key = str(key_obj)
+            # Give both caches the same logical key and value. Native upstream uses a hashable JSON string.
+            up_key = json.dumps(key_obj, separators=(",", ":"))
             upstream_total += 1
             if up_key in upstream_cache:
                 upstream_hits += 1
             else:
-                upstream_cache[up_key] = payload_text
-                upstream_bytes = sum(len(str(k).encode("utf-8")) + len(str(v).encode("utf-8")) for k, v in upstream_cache.items())
+                upstream_cache[up_key] = json.dumps(val_obj, separators=(",", ":"))
+                upstream_bytes = sum(len(k.encode("utf-8")) + len(v.encode("utf-8")) for k, v in upstream_cache.items())
             if upstream_bytes > max_bytes or ram_used >= ram_budget_mb:
                 upstream_oom_breaches += 1
 
@@ -162,11 +170,12 @@ def run_pi4b_lab_simulation(
                 guard_oom_breaches += 1
 
             if inject_power_loss and idx == crash_step:
-                guard.wal.flush()  # type: ignore[union-attr]
+                wal.flush()
                 committed_before_crash = len(guard)
-                upstream_cache.clear()
+                upstream_before_crash = len(upstream_cache)
+                upstream_cache = upstream_cls[policy]()
                 upstream_bytes = 0
-                guard_recovered = guard.simulate_power_loss_recover()
+                guard_recovered = guard.simulate_power_loss_recover(now=now_ts)
                 event = f"power_loss_recovered_{guard_recovered}_entries"
 
             total_lookups = guard.hits + guard.misses
@@ -187,18 +196,18 @@ def run_pi4b_lab_simulation(
                 )
             )
 
-        assert guard.wal is not None
-        guard.wal.flush()
-        wal_commits_batched = guard.wal.wal_commits_executed
-        wal_commits_naive = max(1, guard.wal.wal_writes_logical)
-        reduction_pct = round(100.0 * (1.0 - wal_commits_batched / wal_commits_naive), 2)
-        parity_sha = guard.wal.parity_fingerprint()
-        guard.close()
+        wal.flush()
+        wal_commits_batched = wal.wal_commits_executed
+        wal_commits_naive = wal.wal_changes_logical
+        reduction_pct = (
+            round(100.0 * (1.0 - wal_commits_batched / wal_commits_naive), 2) if wal_commits_naive else 0.0
+        )
+        parity_sha = wal.parity_fingerprint()
 
     guard_total = guard.hits + guard.misses
     guard_hr_final = round(100.0 * guard.hits / max(1, guard_total), 2)
     upstream_hr_final = round(100.0 * upstream_hits / max(1, upstream_total), 2)
-    guard_rec_pct = 100.0 if (not inject_power_loss or committed_before_crash == 0 or guard_recovered == committed_before_crash) else round(100.0 * guard_recovered / committed_before_crash, 2)
+    guard_rec_pct = 100.0 if not inject_power_loss else round(100.0 * guard_recovered / max(1, committed_before_crash), 2)
 
     return LabSimulationSummary(
         policy=policy,
@@ -210,11 +219,11 @@ def run_pi4b_lab_simulation(
         guard_hit_rate_pct=guard_hr_final,
         upstream_oom_breaches=upstream_oom_breaches,
         guard_oom_breaches=guard_oom_breaches,
-        upstream_recovery_pct=0.0 if inject_power_loss else 100.0,
+        upstream_recovery_pct=0.0 if inject_power_loss and upstream_before_crash else 100.0,
         guard_recovery_pct=guard_rec_pct,
         wal_commits_naive=wal_commits_naive,
         wal_commits_batched=wal_commits_batched,
         wal_commit_reduction_pct=reduction_pct,
-        wal_parity_sha256=parity_sha if parity_sha else hashlib.sha256(b"").hexdigest(),
+        wal_parity_sha256=parity_sha,
         steps=steps,
     )

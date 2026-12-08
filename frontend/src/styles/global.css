@@ -29,8 +29,8 @@ body {
   top: 0;
   z-index: 40;
   background-color: var(--bg-vibrancy);
-  backdrop-filter: saturate(180%) blur(20px);
   -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -326,9 +326,7 @@ body {
 .pipeline-stage-name {
   font-size: var(--text-sm);
   font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .pipeline-stage-detail {
@@ -560,6 +558,12 @@ body {
   border-bottom: 0;
 }
 
+.data-table .status-pill {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .num-cell {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -605,6 +609,13 @@ body {
   }
 }
 
+@media (min-width: 641px) and (max-width: 960px) {
+  .pipeline-stage-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
 @media (max-width: 640px) {
   /* 2-row header + 4 unclipped tabs at 375px */
   .top-bar-inner {
@@ -644,6 +655,9 @@ body {
   .data-table th,
   .data-table td {
     padding: 6px 6px;
+  }
+  .data-table .num-cell {
+    white-space: normal;
   }
 }
 

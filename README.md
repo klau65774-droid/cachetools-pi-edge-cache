@@ -16,8 +16,8 @@
 | Upstream `tkem/cachetools` Gap | Hardened `pi_edge_cache` Enhancement |
 | :--- | :--- |
 | Item-count `maxsize` ignores multi-KB payloads and 4 GB RAM limits | Byte-exact UTF-8 footprint cap + 4,096 MB Pi 4B RAM & 75C/80C thermal hysteresis governor |
-| `keys.hashkey` raises `TypeError` on nested dicts/lists and misses whitespace variants | Deterministic RFC-8259 canonical SHA-256 cache-key normalizer (`100.0%` hit rate on BFCL v4) |
-| Volatile RAM storage loses 100% of cached entries on SD brownout | Micro-batched SQLite WAL (`PRAGMA synchronous=FULL`, `93.75%` commit cut, `100%` crash recovery) |
+| `keys.hashkey` requires hashable input and raw text keys are sensitive to whitespace | Canonical SHA-256 keys gave a `99.75%` hit rate on the BFCL v4 replay |
+| Volatile RAM storage loses cached entries on restart | SQLite WAL with `synchronous=FULL` recovered all committed entries in the local fault scenario and reduced commits by `93.75%` in the batching replay |
 | Zero admission or secret checks (`pickle`, `NaN`, prompt injection, API keys) | Anti-pickle/YAML + strict RFC-8259 + prompt-injection shield + 15-class OOD secret redactor (`100%` recall, `0%` FPR) |
 
 ---
@@ -38,7 +38,7 @@ flowchart LR
 
 ---
 
-## Console Visual Verification (7/7 PASS)
+## Console Screenshots
 
 | Desktop Dark (`1440x900`) | Desktop Light (`1440x900`) |
 | :---: | :---: |
@@ -54,23 +54,24 @@ flowchart LR
 
 ---
 
-## Verified 3-Tier Sealed External Benchmark Results (100% CPU-Local)
+## Three-Tier Sealed Replay on Local CPU
 
-Evaluated strictly offline on local CPU against **12 sealed external files (`7,851,643` bytes)** stored outside the repository ([`docs/test_metrics.json`](docs/test_metrics.json), **10/10 CI gates passing**):
+The runner verified **12 external files totaling 7,851,643 bytes** and passed **10/10 CI gates** with zero source drift (`sanitize_and_publish.ps1 -DryRun` reports `0` first-party privacy/path/secret findings; immutable upstream MIT package metadata in `backend/upstream_baseline/pyproject.toml` is preserved verbatim per upstream license). [Benchmark metrics](docs/test_metrics.json) · [Independent audit](docs/AUDIT_AND_TEST_REPORT.md)
 
-### Tier 1 — Public Domain Workloads & 4 GB RAM / Byte-Budget Compliance
+### Tier 1 — Public Workloads and Byte-Budget Compliance
 
-| Corpus (License) | Records | Upstream Hit Rate | Guard Hit Rate | Upstream OOM Breaches | Guard OOM Breaches | Guard P95 Latency |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **BFCL v4 Live Tool-Calls** (`Apache-2.0`) | 1,583 | 0.0% | **100.0%** | 0 | **0** | 5.0765 ms |
-| **GSM8K Reasoning Replay** (`MIT`) | 2,638 | 0.0% | **100.0%** | 870 | **0** | 0.6299 ms |
-| **Combined Tier 1** | **4,221** | **0.0%** | **100.0%** | **870** | **0** | **4.0792 ms** |
+| Corpus (license) | Rows | Upstream exact | Upstream variant | Guard variant | Upstream byte-budget breaches | Guard breaches | Guard p95 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BFCL v4 (`Apache-2.0`) | 1,583 | 100.0% | 0.0% | 99.75% | 0 | 0 | 8.0066 ms |
+| GSM8K (`MIT`) | 2,638 | 100.0% | 0.0% | 100.0% | 2,159 | 0 | 1.0222 ms |
+| **Combined** | **4,221** | **100.0%** | **0.0%** | **99.91%** | **2,159** | **0** | **6.4596 ms** |
+
+Variant keys change JSON member order or text whitespace. Four BFCL rows triggered admission policy and remained in the hit-rate denominator. Both suites had zero unexpected errors. The memory counter measures modeled byte-budget breaches.
 
 ### Tier 2 — Fault Recovery, Thermal Safety & Adversarial Admission
 
-- **Crash Recovery & Thermal Hysteresis**: `100.0%` SQLite WAL recovery across abrupt power loss (`0.0%` upstream); `100.0%` thermal fail-safe (`75C` warn trim + `80C` critical latch with `72C` hysteresis); `100.0%` token-streaming JSON prefix stability.
-- **Adversarial Cache-Poisoning Matrix (10 cases)**: `0` guard vulnerabilities vs `10` upstream vulnerabilities (`pickle_proto4_binary`, `pickle_base64_gadget`, `yaml_python_tag`, `rfc8259_nan_infinity`, `rfc8259_duplicate_keys`, `bipia_email_indirect_injection`, thermal/power faults).
-- **External Prompt-Injection Screening (`deepset/prompt-injections` + `BIPIA email`, 762 rows)**: `0.0%` false-positive rate across benign queries and emails; `33.46%` linear-time regex screening recall on conversational jailbreaks without LLM inference overhead.
+- The guard passed all 10 fault and admission scenarios. The upstream comparison passed zero. The local restart recovered all committed WAL entries, thermal fail-safe passed at 75 °C and 80 °C with 72 °C hysteresis, and incomplete JSON prefixes were rejected.
+- The labeled deepset test split and clean BIPIA email contexts provided 166 screening rows. Prompt-injection recall was **45.0% (27/60)** and the benign false-positive rate was **0.0% (0/106)**. The recall metric is outside the ten CI gate criteria.
 
 ### Tier 3 — SQLite WAL Micro-Batch Parity, DoS Bounds & 15-Class OOD Redaction
 
@@ -124,4 +125,4 @@ Evaluated strictly offline on local CPU against **12 sealed external files (`7,8
 ## Upstream Attribution & License
 
 - **Project License**: MIT ([`LICENSE`](LICENSE), [`backend/LICENSE`](backend/LICENSE))
-- **Pinned Upstream Library**: [`tkem/cachetools`](https://github.com/tkem/cachetools) (`MIT`, `Copyright (c) 2014-2026 Thomas Kemmer`), preserved verbatim under [`backend/upstream_baseline/`](backend/upstream_baseline/) with canonical LF bytes and [`UPSTREAM_META.json`](backend/upstream_baseline/UPSTREAM_META.json).
+- The upstream source and MIT copyright notice are preserved in the pinned inventory. [Baseline](backend/upstream_baseline/) · [Upstream license](backend/upstream_baseline/LICENSE)

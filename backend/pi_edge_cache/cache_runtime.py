@@ -4,23 +4,29 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
 from .errors import AdmissionRejectedError, MemoryBudgetExceededError, PayloadValidationError, ThermalCriticalError
-from .security import MAX_ENTRY_BYTES, audit_and_redact_payload, parse_json_document, redact_secrets
+from .security import MAX_ENTRY_BYTES, MAX_JSON_DEPTH, SecurityScanResult, admit_or_raise, parse_json_document
 
 CachePolicy = Literal["lru", "lfu", "ttl", "tlru"]
 ThermalState = Literal["NOMINAL", "WARN", "CRITICAL"]
+PI4B_RAM_CAP_MB = 4096
 
 
-def canonicalize_value(value: Any) -> Any:
+def canonicalize_value(value: Any, *, depth: int = 0) -> Any:
     """Recursively normalize Python/JSON structures into strict RFC-8259 canonical primitives."""
+    if depth > MAX_JSON_DEPTH:
+        raise PayloadValidationError("Cache payload exceeds JSON nesting limit", code="JSON_DEPTH_EXCEEDED")
     if value is None or isinstance(value, (bool, int)):
         return value
     if isinstance(value, float):
@@ -30,13 +36,28 @@ def canonicalize_value(value: Any) -> Any:
     if isinstance(value, str):
         return value
     if isinstance(value, dict):
-        normalized: dict[str, Any] = {}
-        for k in sorted(value.keys(), key=lambda item: str(item)):
-            normalized[str(k)] = canonicalize_value(value[k])
-        return normalized
+        if not all(isinstance(key, str) for key in value):
+            raise PayloadValidationError("JSON object keys must be strings", code="UNSUPPORTED_TYPE")
+        return {key: canonicalize_value(item, depth=depth + 1) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return [canonicalize_value(item) for item in value]
-    raise PayloadValidationError(f"Unsupported non-JSON type in cache payload: {type(value).__name__}", code="UNSUPPORTED_TYPE")
+        return [canonicalize_value(item, depth=depth + 1) for item in value]
+    raise PayloadValidationError("Unsupported non-JSON type in cache payload", code="UNSUPPORTED_TYPE")
+
+
+def _canonical_json(value: Any) -> str:
+    try:
+        encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        encoded.encode("utf-8")
+    except ValueError as exc:
+        raise PayloadValidationError("Cache payload could not be encoded as UTF-8 JSON", code="INVALID_JSON") from exc
+    return encoded
+
+
+def _cache_time(now: float | None) -> float:
+    timestamp = time.time() if now is None else now
+    if not math.isfinite(timestamp):
+        raise PayloadValidationError("Invalid cache clock value", code="INVALID_TTL")
+    return timestamp
 
 
 def canonical_cache_key(key_payload: Any) -> tuple[str, str]:
@@ -51,9 +72,40 @@ def canonical_cache_key(key_payload: Any) -> tuple[str, str]:
     else:
         canon_obj = canonicalize_value(key_payload)
 
-    canonical_json = json.dumps(canon_obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    canonical_json = _canonical_json(canon_obj)
     digest = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
     return digest, canonical_json
+
+
+def prepare_cache_key(key_payload: Any) -> tuple[str, str, SecurityScanResult]:
+    """Hash the original canonical key and prepare a credential-free display/storage value."""
+    if isinstance(key_payload, (bytes, bytearray)):
+        raw_key = bytes(key_payload)
+        admit_or_raise(raw_key)
+        key_payload = raw_key.decode("utf-8")
+    if isinstance(key_payload, str) and not key_payload.lstrip().startswith(("{", "[")):
+        scan = admit_or_raise(key_payload)
+        digest, _ = canonical_cache_key(key_payload)
+        return digest, _canonical_json(" ".join(scan.redacted_text.split())), scan
+
+    digest, canonical = canonical_cache_key(key_payload)
+    scan = admit_or_raise(canonical, enforce_json=True)
+    if scan.redaction_hits:
+        parse_json_document(scan.redacted_text)
+    return digest, scan.redacted_text, scan
+
+
+def _prepare_cache_value(payload: Any, *, enforce_json: bool) -> tuple[str, SecurityScanResult]:
+    if isinstance(payload, (str, bytes, bytearray)):
+        raw = bytes(payload) if isinstance(payload, bytearray) else payload
+        scan = admit_or_raise(raw, enforce_json=enforce_json)
+        value = parse_json_document(scan.redacted_text) if enforce_json else scan.redacted_text
+        return _canonical_json(value), scan
+
+    scan = admit_or_raise(_canonical_json(canonicalize_value(payload)), enforce_json=True)
+    # Redacting object member names can introduce duplicates. Reject ambiguous persisted JSON.
+    parse_json_document(scan.redacted_text)
+    return scan.redacted_text, scan
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +150,10 @@ class Pi4BThermalAndMemoryGovernor:
         thermal_crit_c: float = 80.0,
         thermal_hysteresis_c: float = 72.0,
     ) -> None:
+        if not 0 < ram_cap_mb <= PI4B_RAM_CAP_MB:
+            raise ValueError("RAM cap must fit the Pi 4B 4 GB envelope")
+        if not 0 < thermal_hysteresis_c < thermal_warn_c < thermal_crit_c < math.inf:
+            raise ValueError("Thermal thresholds must rise from hysteresis to warning to critical")
         self.ram_cap_mb = ram_cap_mb
         self.thermal_warn_c = thermal_warn_c
         self.thermal_crit_c = thermal_crit_c
@@ -106,11 +162,15 @@ class Pi4BThermalAndMemoryGovernor:
 
     def evaluate(self, *, max_bytes: int, ram_used_mb: int, soc_temp_c: float) -> GovernorDecision:
         """Evaluate current thermal and 4 GB RAM state and return bounded cache capacity."""
+        if ram_used_mb < 0 or not math.isfinite(soc_temp_c):
+            raise PayloadValidationError("Invalid temperature or RAM reading", code="INVALID_ENVIRONMENT")
+        headroom = max(0, self.ram_cap_mb - ram_used_mb) * 1024 * 1024
+        usable_bytes = min(max_bytes, headroom)
         if soc_temp_c >= self.thermal_crit_c or ram_used_mb >= self.ram_cap_mb:
             self._latched_critical = True
             return GovernorDecision(
                 thermal_state="CRITICAL",
-                effective_max_bytes=max(256, int(max_bytes * 0.25)),
+                effective_max_bytes=min(usable_bytes, max_bytes // 4),
                 ram_used_mb=ram_used_mb,
                 ram_cap_mb=self.ram_cap_mb,
                 soc_temp_c=soc_temp_c,
@@ -127,7 +187,7 @@ class Pi4BThermalAndMemoryGovernor:
             else:
                 return GovernorDecision(
                     thermal_state="CRITICAL",
-                    effective_max_bytes=max(256, int(max_bytes * 0.25)),
+                    effective_max_bytes=min(usable_bytes, max_bytes // 4),
                     ram_used_mb=ram_used_mb,
                     ram_cap_mb=self.ram_cap_mb,
                     soc_temp_c=soc_temp_c,
@@ -139,7 +199,7 @@ class Pi4BThermalAndMemoryGovernor:
         if soc_temp_c >= self.thermal_warn_c or ram_used_mb >= int(self.ram_cap_mb * 0.85):
             return GovernorDecision(
                 thermal_state="WARN",
-                effective_max_bytes=max(512, int(max_bytes * 0.60)),
+                effective_max_bytes=min(usable_bytes, max_bytes * 3 // 5),
                 ram_used_mb=ram_used_mb,
                 ram_cap_mb=self.ram_cap_mb,
                 soc_temp_c=soc_temp_c,
@@ -150,7 +210,7 @@ class Pi4BThermalAndMemoryGovernor:
 
         return GovernorDecision(
             thermal_state="NOMINAL",
-            effective_max_bytes=max_bytes,
+            effective_max_bytes=usable_bytes,
             ram_used_mb=ram_used_mb,
             ram_cap_mb=self.ram_cap_mb,
             soc_temp_c=soc_temp_c,
@@ -167,20 +227,33 @@ class SQLiteWalCacheStore:
         self.db_path = db_path
         self.batch_size = max(1, batch_size)
         self._lock = threading.Lock()
+        self._closed = False
         self._pending_ops = 0
         self.wal_commits_executed = 0
         self.wal_writes_logical = 0
+        self.wal_changes_logical = 0
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = self._open_connection()
-        self._init_schema()
+        try:
+            self._init_schema()
+        except BaseException:
+            self._conn.close()
+            raise
 
     def _open_connection(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), isolation_level=None, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=FULL;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        conn.execute("PRAGMA temp_store=MEMORY;")
-        conn.execute("PRAGMA busy_timeout=5000;")
+        try:
+            if conn.execute("PRAGMA journal_mode=WAL;").fetchone()[0] != "wal":
+                raise sqlite3.OperationalError("SQLite WAL mode is unavailable")
+            conn.execute("PRAGMA synchronous=FULL;")
+            if conn.execute("PRAGMA synchronous;").fetchone()[0] != 2:
+                raise sqlite3.OperationalError("SQLite FULL synchronization is unavailable")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            conn.execute("PRAGMA temp_store=MEMORY;")
+            conn.execute("PRAGMA busy_timeout=5000;")
+        except BaseException:
+            conn.close()
+            raise
         return conn
 
     def _init_schema(self) -> None:
@@ -213,22 +286,28 @@ class SQLiteWalCacheStore:
 
     def upsert(self, record: CacheEntryRecord, *, immediate_commit: bool = False) -> None:
         """Stage or commit an entry to SQLite WAL."""
-        with self._lock:
-            if not self._conn.in_transaction:
-                self._conn.execute("BEGIN IMMEDIATE;")
-            self._conn.execute(
+        self.apply_changes((), record, immediate_commit=immediate_commit)
+
+    def delete(self, cache_key: str, *, immediate_commit: bool = False) -> None:
+        """Delete an evicted or expired entry from SQLite WAL."""
+        self.apply_changes((cache_key,), None, immediate_commit=immediate_commit)
+
+    def _upsert_unlocked(self, record: CacheEntryRecord) -> None:
+        self._conn.execute(
                 """
                 INSERT INTO cache_entries (
                     cache_key, canonical_key_json, value_json, byte_size, payload_sha256,
                     ttl_seconds, expires_at, hits, created_seq, updated_seq, redacted_classes
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(cache_key) DO UPDATE SET
+                    canonical_key_json = excluded.canonical_key_json,
                     value_json = excluded.value_json,
                     byte_size = excluded.byte_size,
                     payload_sha256 = excluded.payload_sha256,
                     ttl_seconds = excluded.ttl_seconds,
                     expires_at = excluded.expires_at,
                     hits = excluded.hits,
+                    created_seq = excluded.created_seq,
                     updated_seq = excluded.updated_seq,
                     redacted_classes = excluded.redacted_classes;
                 """,
@@ -245,34 +324,53 @@ class SQLiteWalCacheStore:
                     record.updated_seq,
                     json.dumps(list(record.redacted_classes)),
                 ),
-            )
-            self.wal_writes_logical += 1
-            self._pending_ops += 1
-            if immediate_commit or self._pending_ops >= self.batch_size:
-                self._conn.execute("COMMIT;")
-                self.wal_commits_executed += 1
-                self._pending_ops = 0
+        )
 
-    def delete(self, cache_key: str, *, immediate_commit: bool = False) -> None:
-        """Delete an evicted or expired entry from SQLite WAL."""
+    def apply_changes(
+        self, deleted: tuple[str, ...], record: CacheEntryRecord | None, *, immediate_commit: bool
+    ) -> None:
+        """Stage every eviction and the corresponding write as a single change."""
+        writes = len(deleted) + (record is not None)
+        if not writes:
+            return
         with self._lock:
-            if not self._conn.in_transaction:
-                self._conn.execute("BEGIN IMMEDIATE;")
-            self._conn.execute("DELETE FROM cache_entries WHERE cache_key = ?;", (cache_key,))
-            self.wal_writes_logical += 1
-            self._pending_ops += 1
-            if immediate_commit or self._pending_ops >= self.batch_size:
-                self._conn.execute("COMMIT;")
-                self.wal_commits_executed += 1
-                self._pending_ops = 0
+            had_pending = self._conn.in_transaction
+            self._conn.execute("SAVEPOINT cache_change;" if had_pending else "BEGIN IMMEDIATE;")
+            pending = self._pending_ops + writes
+            commit = immediate_commit or pending >= self.batch_size
+            try:
+                if deleted:
+                    self._conn.executemany("DELETE FROM cache_entries WHERE cache_key = ?;", ((key,) for key in deleted))
+                if record is not None:
+                    self._upsert_unlocked(record)
+                if commit:
+                    self._conn.execute("COMMIT;")
+                elif had_pending:
+                    self._conn.execute("RELEASE cache_change;")
+            except BaseException:
+                if not self._conn.in_transaction:
+                    self._pending_ops = 0
+                elif had_pending:
+                    self._conn.execute("ROLLBACK TO cache_change;")
+                    self._conn.execute("RELEASE cache_change;")
+                else:
+                    self._conn.execute("ROLLBACK;")
+                raise
+            self.wal_writes_logical += writes
+            self.wal_changes_logical += 1
+            self._pending_ops = 0 if commit else pending
+            self.wal_commits_executed += int(commit)
+
+    def _flush_unlocked(self) -> None:
+        if self._conn.in_transaction:
+            self._conn.execute("COMMIT;")
+            self.wal_commits_executed += 1
+            self._pending_ops = 0
 
     def flush(self) -> None:
         """Commit any open micro-batch transaction cleanly."""
         with self._lock:
-            if self._conn.in_transaction:
-                self._conn.execute("COMMIT;")
-                self.wal_commits_executed += 1
-                self._pending_ops = 0
+            self._flush_unlocked()
 
     def simulate_abrupt_power_loss(self) -> int:
         """Simulate power-loss restart: drop un-committed RAM batch, reopen WAL, verify checksums, and reload."""
@@ -282,50 +380,63 @@ class SQLiteWalCacheStore:
                 self._pending_ops = 0
             self._conn.close()
             self._conn = self._open_connection()
-            rows = self.load_all_unlocked()
-        return len(rows)
+            return sum(1 for _ in self._iter_records_unlocked())
 
-    def load_all_unlocked(self) -> list[CacheEntryRecord]:
+    def _iter_records_unlocked(self) -> Iterator[CacheEntryRecord]:
         """Load and checksum-verify all persisted WAL rows."""
         cursor = self._conn.execute(
             """
             SELECT cache_key, canonical_key_json, value_json, byte_size, payload_sha256,
                    ttl_seconds, expires_at, hits, created_seq, updated_seq, redacted_classes
             FROM cache_entries
+            WHERE byte_size BETWEEN 1 AND ?
+              AND length(CAST(canonical_key_json AS BLOB)) + length(CAST(value_json AS BLOB)) = byte_size
+              AND length(redacted_classes) <= 1024
             ORDER BY updated_seq ASC;
-            """
+            """,
+            (MAX_ENTRY_BYTES,),
         )
-        records: list[CacheEntryRecord] = []
-        for row in cursor.fetchall():
-            expected_sha = hashlib.sha256(str(row[2]).encode("utf-8")).hexdigest()
-            if expected_sha != row[4]:
+        for row in cursor:
+            try:
+                key, canonical, value, size, digest, ttl, expiry, hits, created, updated, raw_classes = row
+                value_bytes = value.encode("utf-8")
+                canonical_bytes = canonical.encode("utf-8")
+                classes = json.loads(raw_classes)
+                if (
+                    len(key) != 64 or any(char not in "0123456789abcdef" for char in key)
+                    or ("[REDACTED:" not in canonical and hashlib.sha256(canonical_bytes).hexdigest() != key)
+                    or size != len(value_bytes) + len(canonical_bytes)
+                    or hashlib.sha256(value_bytes).hexdigest() != digest
+                    or not isinstance(classes, list)
+                    or not all(isinstance(cls, str) for cls in classes)
+                    or not all(isinstance(field, int) and field >= 1 for field in (hits, created, updated))
+                    or created > updated
+                    or not math.isfinite(ttl)
+                    or ttl <= 0
+                    or (expiry is not None and not math.isfinite(expiry))
+                ):
+                    continue
+                yield CacheEntryRecord(key, canonical, value, size, digest, ttl, expiry, hits, created, updated, tuple(classes))
+            except (AttributeError, TypeError, ValueError):
                 continue
-            classes = tuple(json.loads(str(row[10])))
-            records.append(
-                CacheEntryRecord(
-                    cache_key=str(row[0]),
-                    canonical_key_json=str(row[1]),
-                    value_json=str(row[2]),
-                    byte_size=int(row[3]),
-                    payload_sha256=str(row[4]),
-                    ttl_seconds=float(row[5]),
-                    expires_at=float(row[6]) if row[6] is not None else None,
-                    hits=int(row[7]),
-                    created_seq=int(row[8]),
-                    updated_seq=int(row[9]),
-                    redacted_classes=classes,
-                )
-            )
-        return records
+
+    @contextmanager
+    def records(self) -> Iterator[Iterator[CacheEntryRecord]]:
+        """Stream rows under the store lock while a cache rebuilds its bounded resident set."""
+        with self._lock:
+            yield self._iter_records_unlocked()
 
     def load_all(self) -> list[CacheEntryRecord]:
         """Thread-safe checksum-verified load of all persisted WAL rows."""
-        with self._lock:
-            return self.load_all_unlocked()
+        with self.records() as records:
+            return list(records)
 
     def parity_fingerprint(self) -> str:
         """Compute deterministic SHA-256 fingerprint over sorted committed WAL rows."""
-        rows = sorted(self.load_all(), key=lambda r: r.cache_key)
+        with self._lock:
+            if self._conn.in_transaction:
+                raise RuntimeError("Flush pending cache writes before fingerprinting durable rows")
+            rows = sorted(self._iter_records_unlocked(), key=lambda r: r.cache_key)
         canonical = json.dumps(
             [[r.cache_key, r.payload_sha256, r.byte_size] for r in rows],
             separators=(",", ":"),
@@ -334,9 +445,13 @@ class SQLiteWalCacheStore:
 
     def close(self) -> None:
         """Flush and close SQLite connection cleanly."""
-        self.flush()
         with self._lock:
-            self._conn.close()
+            if not self._closed:
+                try:
+                    self._flush_unlocked()
+                finally:
+                    self._conn.close()
+                    self._closed = True
 
 
 class PiEdgeCache:
@@ -355,21 +470,23 @@ class PiEdgeCache:
         wal_path: Path | None = None,
         wal_batch_size: int = 16,
     ) -> None:
-        self.policy: CachePolicy = policy
-        self.max_bytes = max(256, max_bytes)
-        self.ttl_seconds = max(0.01, ttl_seconds)
+        self.policy = policy
+        self.max_bytes = max(1, max_bytes)
+        if not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
+            raise ValueError("Cache TTL must be positive and finite")
+        self.ttl_seconds = ttl_seconds
         self.governor = Pi4BThermalAndMemoryGovernor(
             ram_cap_mb=ram_cap_mb,
             thermal_warn_c=thermal_warn_c,
             thermal_crit_c=thermal_crit_c,
             thermal_hysteresis_c=thermal_hysteresis_c,
         )
-        self.wal: SQLiteWalCacheStore | None = (
-            SQLiteWalCacheStore(wal_path, batch_size=wal_batch_size) if wal_path is not None else None
-        )
+        self.wal = SQLiteWalCacheStore(wal_path, batch_size=wal_batch_size) if wal_path is not None else None
         self._entries: OrderedDict[str, CacheEntryRecord] = OrderedDict()
         self._current_bytes = 0
+        self._effective_max_bytes = self.max_bytes
         self._seq = 0
+        self._closed = False
         self.evictions = 0
         self.hits = 0
         self.misses = 0
@@ -378,60 +495,98 @@ class PiEdgeCache:
         self._lock = threading.Lock()
 
         if self.wal is not None:
-            for rec in self.wal.load_all():
-                self._entries[rec.cache_key] = rec
-                self._current_bytes += rec.byte_size
-                self._seq = max(self._seq, rec.updated_seq)
+            try:
+                self._restore(time.time())
+            except BaseException:
+                self.wal.close()
+                raise
 
     @property
     def current_bytes(self) -> int:
-        return self._current_bytes
+        with self._lock:
+            return self._current_bytes
 
     def __len__(self) -> int:
-        return len(self._entries)
+        with self._lock:
+            return len(self._entries)
 
-    def _evict_one(self, now: float, *, immediate_commit: bool) -> bool:
-        if not self._entries:
-            return False
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("Cache is closed")
 
-        # Purge expired entries first for ttl / tlru
-        if self.policy in ("ttl", "tlru"):
-            for k, rec in list(self._entries.items()):
-                if rec.expires_at is not None and rec.expires_at <= now:
-                    del self._entries[k]
-                    self._current_bytes -= rec.byte_size
-                    self.evictions += 1
-                    if self.wal is not None:
-                        self.wal.delete(k, immediate_commit=immediate_commit)
-                    return True
-
+    def _victims(self, bytes_to_free: int, now: float, *, replacing: str | None = None) -> tuple[str, ...]:
+        if bytes_to_free <= 0:
+            return ()
+        ordered: Iterable[CacheEntryRecord] = self._entries.values()
         if self.policy == "lfu":
-            victim_key = min(self._entries.keys(), key=lambda k: (self._entries[k].hits, self._entries[k].updated_seq))
-        elif self.policy == "tlru":
-            victim_key = min(
-                self._entries.keys(),
-                key=lambda k: (
-                    self._entries[k].expires_at if self._entries[k].expires_at is not None else float("inf"),
-                    self._entries[k].updated_seq,
+            ordered = sorted(ordered, key=lambda rec: (rec.hits, rec.updated_seq))
+        elif self.policy in ("ttl", "tlru"):
+            ordered = sorted(
+                ordered,
+                key=lambda rec: (
+                    rec.expires_at is None or rec.expires_at > now,
+                    rec.expires_at if self.policy == "tlru" and rec.expires_at is not None else math.inf,
+                    rec.updated_seq,
                 ),
             )
-        else:
-            victim_key = next(iter(self._entries))
+        victims: list[str] = []
+        for rec in ordered:
+            if rec.cache_key != replacing:
+                victims.append(rec.cache_key)
+                bytes_to_free -= rec.byte_size
+                if bytes_to_free <= 0:
+                    break
+        return tuple(victims)
 
-        rec = self._entries.pop(victim_key)
-        self._current_bytes -= rec.byte_size
-        self.evictions += 1
+    def _remove_entries(self, keys: tuple[str, ...]) -> None:
+        for key in keys:
+            self._current_bytes -= self._entries.pop(key).byte_size
+        self.evictions += len(keys)
+
+    def _restore(self, now: float, *, prune: bool = True) -> None:
+        assert self.wal is not None
+        self._entries.clear()
+        self._current_bytes = 0
+        discard: list[str] = []
+        with self.wal.records() as records:
+            for rec in records:
+                self._seq = max(self._seq, rec.updated_seq)
+                ambiguous_legacy_key = (
+                    "[REDACTED:" in rec.canonical_key_json
+                    and bool(rec.redacted_classes)
+                    and hashlib.sha256(rec.canonical_key_json.encode("utf-8")).hexdigest() == rec.cache_key
+                )
+                if ambiguous_legacy_key or rec.byte_size > self._effective_max_bytes or (
+                    rec.expires_at is not None and rec.expires_at <= now
+                ):
+                    discard.append(rec.cache_key)
+                    continue
+                self._entries[rec.cache_key] = rec
+                self._current_bytes += rec.byte_size
+                victims = self._victims(self._current_bytes - self._effective_max_bytes, now)
+                discard.extend(victims)
+                self._remove_entries(victims)
+        if prune:
+            self.wal.apply_changes(tuple(discard), None, immediate_commit=True)
+
+    def _persist(
+        self, deleted: tuple[str, ...], record: CacheEntryRecord | None, now: float, *, immediate_commit: bool
+    ) -> None:
         if self.wal is not None:
-            self.wal.delete(victim_key, immediate_commit=immediate_commit)
-        return True
+            try:
+                self.wal.apply_changes(deleted, record, immediate_commit=immediate_commit)
+            except sqlite3.Error:
+                # SQLite may roll back the whole pending batch after an I/O error.
+                self._restore(now, prune=False)
+                raise
 
-    def _enforce_budget(self, budget_bytes: int, now: float, *, immediate_commit: bool) -> int:
-        evicted = 0
-        while self._current_bytes > budget_bytes and self._entries:
-            if not self._evict_one(now, immediate_commit=immediate_commit):
-                break
-            evicted += 1
-        return evicted
+    def _apply_environment(self, ram_used_mb: int, soc_temp_c: float, now: float) -> GovernorDecision:
+        decision = self.governor.evaluate(max_bytes=self.max_bytes, ram_used_mb=ram_used_mb, soc_temp_c=soc_temp_c)
+        self._effective_max_bytes = decision.effective_max_bytes
+        victims = self._victims(self._current_bytes - self._effective_max_bytes, now)
+        self._persist(victims, None, now, immediate_commit=True)
+        self._remove_entries(victims)
+        return decision
 
     def apply_environment(
         self,
@@ -440,12 +595,10 @@ class PiEdgeCache:
         soc_temp_c: float = 55.0,
         now: float | None = None,
     ) -> GovernorDecision:
-        """Apply Pi 4B RAM & thermal policy immediately, shedding excess entries when needed."""
-        ts = time.monotonic() if now is None else now
+        """Apply Pi 4B RAM and thermal policy, shedding excess entries when needed."""
         with self._lock:
-            decision = self.governor.evaluate(max_bytes=self.max_bytes, ram_used_mb=ram_used_mb, soc_temp_c=soc_temp_c)
-            self._enforce_budget(decision.effective_max_bytes, ts, immediate_commit=True)
-            return decision
+            self._ensure_open()
+            return self._apply_environment(ram_used_mb, soc_temp_c, _cache_time(now))
 
     def put(
         self,
@@ -460,169 +613,97 @@ class PiEdgeCache:
         enforce_json_value: bool = False,
     ) -> tuple[CacheEntryRecord, GovernorDecision]:
         """Admit, redact, canonically key, and persist an entry under Pi 4B RAM/thermal bounds."""
-        ts = time.monotonic() if now is None else now
         with self._lock:
-            decision = self.governor.evaluate(max_bytes=self.max_bytes, ram_used_mb=ram_used_mb, soc_temp_c=soc_temp_c)
-            self._enforce_budget(decision.effective_max_bytes, ts, immediate_commit=True)
-
+            self._ensure_open()
+            ts = _cache_time(now)
+            decision = self._apply_environment(ram_used_mb, soc_temp_c, ts)
             if not decision.allow_write:
                 self.rejections_total += 1
                 raise ThermalCriticalError(decision.reason)
 
-            # Canonicalize & validate key
-            if isinstance(key_payload, (bytes, bytearray)):
-                key_audit = audit_and_redact_payload(bytes(key_payload))
-                if not key_audit.admitted:
-                    self.rejections_total += 1
-                    raise AdmissionRejectedError(
-                        f"Key blocked by admission firewall: {', '.join(key_audit.rejection_reasons)}"
+            try:
+                digest, canonical, key_scan = prepare_cache_key(key_payload)
+                value, value_scan = _prepare_cache_value(value_payload, enforce_json=enforce_json_value)
+                ttl = self.ttl_seconds if ttl_seconds is None else ttl_seconds
+                if not math.isfinite(ttl) or ttl <= 0 or not math.isfinite(ts + ttl):
+                    raise PayloadValidationError("Invalid cache expiration time", code="INVALID_TTL")
+                value_bytes = value.encode("utf-8")
+                byte_size = len(canonical.encode("utf-8")) + len(value_bytes)
+                if byte_size > min(MAX_ENTRY_BYTES, decision.effective_max_bytes):
+                    raise MemoryBudgetExceededError(
+                        f"Entry size {byte_size} bytes exceeds effective Pi 4B cache budget ({decision.effective_max_bytes} bytes)"
                     )
-                cache_key, canon_key_json = canonical_cache_key(key_audit.redacted_text)
-            else:
-                raw_key_str = (
-                    key_payload
-                    if isinstance(key_payload, str)
-                    else json.dumps(canonicalize_value(key_payload), ensure_ascii=False, allow_nan=False)
-                )
-                key_audit = audit_and_redact_payload(raw_key_str)
-                if not key_audit.admitted:
-                    self.rejections_total += 1
-                    raise AdmissionRejectedError(
-                        f"Key blocked by admission firewall: {', '.join(key_audit.rejection_reasons)}"
-                    )
-                cache_key, canon_key_json = canonical_cache_key(
-                    key_audit.redacted_text if isinstance(key_payload, str) else json.loads(key_audit.redacted_text)
-                )
-
-            # Validate & redact value
-            if isinstance(value_payload, (bytes, bytearray)):
-                val_raw: str | bytes = bytes(value_payload)
-                val_audit = audit_and_redact_payload(val_raw, enforce_json=enforce_json_value)
-            elif isinstance(value_payload, str):
-                val_audit = audit_and_redact_payload(value_payload, enforce_json=enforce_json_value)
-            else:
-                canon_val_obj = canonicalize_value(value_payload)
-                val_str = json.dumps(canon_val_obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-                val_audit = audit_and_redact_payload(val_str, enforce_json=True)
-
-            if not val_audit.admitted:
+            except (AdmissionRejectedError, MemoryBudgetExceededError, PayloadValidationError):
                 self.rejections_total += 1
-                raise AdmissionRejectedError(
-                    f"Value blocked by admission firewall: {', '.join(val_audit.rejection_reasons)}"
-                )
+                raise
 
-            redacted_val_str = val_audit.redacted_text
-            if enforce_json_value and isinstance(value_payload, str):
-                parsed_redacted = parse_json_document(redacted_val_str)
-                value_json = json.dumps(parsed_redacted, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-            elif isinstance(value_payload, str):
-                value_json = json.dumps(redacted_val_str, ensure_ascii=False, allow_nan=False)
-            else:
-                parsed_redacted = parse_json_document(redacted_val_str)
-                value_json = json.dumps(parsed_redacted, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-
-            byte_size = len(canon_key_json.encode("utf-8")) + len(value_json.encode("utf-8"))
-            if byte_size > MAX_ENTRY_BYTES or byte_size > decision.effective_max_bytes:
-                self.rejections_total += 1
-                raise MemoryBudgetExceededError(
-                    f"Entry size {byte_size} bytes exceeds effective Pi 4B cache budget ({decision.effective_max_bytes} bytes)"
-                )
-
-            if cache_key in self._entries:
-                old = self._entries.pop(cache_key)
-                self._current_bytes -= old.byte_size
-
-            while self._current_bytes + byte_size > decision.effective_max_bytes and self._entries:
-                self._evict_one(ts, immediate_commit=immediate_commit)
-
-            self._seq += 1
-            eff_ttl = self.ttl_seconds if ttl_seconds is None else max(0.01, ttl_seconds)
-            expires_at = (ts + eff_ttl) if self.policy in ("ttl", "tlru") else None
-            payload_sha256 = hashlib.sha256(value_json.encode("utf-8")).hexdigest()
-            classes = tuple(sorted(set(key_audit.classes_triggered) | set(val_audit.classes_triggered)))
-            self.redactions_total += len(key_audit.redaction_hits) + len(val_audit.redaction_hits)
-
+            old = self._entries.get(digest)
+            if old is not None and old.expires_at is not None and old.expires_at <= ts:
+                old = None
+            replaced_bytes = self._entries[digest].byte_size if digest in self._entries else 0
+            victims = self._victims(self._current_bytes + byte_size - replaced_bytes - self._effective_max_bytes, ts, replacing=digest)
+            seq = self._seq + 1
             record = CacheEntryRecord(
-                cache_key=cache_key,
-                canonical_key_json=canon_key_json,
-                value_json=value_json,
+                cache_key=digest,
+                canonical_key_json=canonical,
+                value_json=value,
                 byte_size=byte_size,
-                payload_sha256=payload_sha256,
-                ttl_seconds=eff_ttl,
-                expires_at=expires_at,
-                hits=1,
-                created_seq=self._seq,
-                updated_seq=self._seq,
-                redacted_classes=classes,
+                payload_sha256=hashlib.sha256(value_bytes).hexdigest(),
+                ttl_seconds=ttl,
+                expires_at=ts + ttl if self.policy in ("ttl", "tlru") else None,
+                hits=old.hits if old else 1,
+                created_seq=old.created_seq if old else seq,
+                updated_seq=seq,
+                redacted_classes=tuple(sorted(set(key_scan.classes_triggered) | set(value_scan.classes_triggered))),
             )
-            self._entries[cache_key] = record
-            self._current_bytes += byte_size
-            if self.wal is not None:
-                self.wal.upsert(record, immediate_commit=immediate_commit)
+            self._persist(victims, record, ts, immediate_commit=immediate_commit)
+            self._remove_entries(victims)
+            self._entries[digest] = record
+            self._entries.move_to_end(digest)
+            self._current_bytes += byte_size - replaced_bytes
+            self._seq = seq
+            self.redactions_total += len(key_scan.redaction_hits) + len(value_scan.redaction_hits)
             return record, decision
 
     def get(self, key_payload: Any, *, now: float | None = None) -> CacheEntryRecord | None:
-        """Fetch entry by canonical redacted key, updating LRU/LFU metadata and purging expired TTL entries."""
-        ts = time.monotonic() if now is None else now
-        if isinstance(key_payload, (bytes, bytearray)):
-            return None
-        if isinstance(key_payload, str):
-            redacted_key, _ = redact_secrets(key_payload)
-            cache_key, _ = canonical_cache_key(redacted_key)
-        else:
-            raw_key_str = json.dumps(canonicalize_value(key_payload), ensure_ascii=False, allow_nan=False)
-            redacted_key, _ = redact_secrets(raw_key_str)
-            cache_key, _ = canonical_cache_key(json.loads(redacted_key))
+        """Look up the canonical digest, expiring stale records before returning a hit."""
+        digest, _, _ = prepare_cache_key(key_payload)
         with self._lock:
-            rec = self._entries.get(cache_key)
+            self._ensure_open()
+            ts = _cache_time(now)
+            rec = self._entries.get(digest)
             if rec is None:
                 self.misses += 1
                 return None
             if rec.expires_at is not None and rec.expires_at <= ts:
-                del self._entries[cache_key]
-                self._current_bytes -= rec.byte_size
-                self.evictions += 1
+                self._persist((digest,), None, ts, immediate_commit=True)
+                self._remove_entries((digest,))
                 self.misses += 1
-                if self.wal is not None:
-                    self.wal.delete(cache_key, immediate_commit=True)
                 return None
             self.hits += 1
             self._seq += 1
-            updated = CacheEntryRecord(
-                cache_key=rec.cache_key,
-                canonical_key_json=rec.canonical_key_json,
-                value_json=rec.value_json,
-                byte_size=rec.byte_size,
-                payload_sha256=rec.payload_sha256,
-                ttl_seconds=rec.ttl_seconds,
-                expires_at=rec.expires_at,
-                hits=rec.hits + 1,
-                created_seq=rec.created_seq,
-                updated_seq=self._seq,
-                redacted_classes=rec.redacted_classes,
-            )
-            self._entries[cache_key] = updated
-            if self.policy == "lru":
-                self._entries.move_to_end(cache_key)
+            updated = replace(rec, hits=rec.hits + 1, updated_seq=self._seq)
+            self._entries[digest] = updated
+            self._entries.move_to_end(digest)
             return updated
 
-    def simulate_power_loss_recover(self) -> int:
-        """Simulate power failure and recover durable entries from SQLite WAL."""
-        if self.wal is None:
-            with self._lock:
+    def simulate_power_loss_recover(self, *, now: float | None = None) -> int:
+        """Discard uncommitted writes and reload only valid, live persistent entries."""
+        with self._lock:
+            self._ensure_open()
+            ts = _cache_time(now)
+            if self.wal is None:
                 self._entries.clear()
                 self._current_bytes = 0
-            return 0
-        with self._lock:
-            recovered_count = self.wal.simulate_abrupt_power_loss()
-            self._entries.clear()
-            self._current_bytes = 0
-            for rec in self.wal.load_all():
-                self._entries[rec.cache_key] = rec
-                self._current_bytes += rec.byte_size
-                self._seq = max(self._seq, rec.updated_seq)
-            return recovered_count
+            else:
+                self.wal.simulate_abrupt_power_loss()
+                self._restore(ts)
+            return len(self._entries)
 
     def close(self) -> None:
-        if self.wal is not None:
-            self.wal.close()
+        with self._lock:
+            try:
+                if self.wal is not None:
+                    self.wal.close()
+            finally:
+                self._closed = True

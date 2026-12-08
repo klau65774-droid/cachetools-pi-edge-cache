@@ -1,14 +1,24 @@
-"""Pydantic request and response models for the locked 8-route FastAPI contract."""
+"""Strict Pydantic request and response models for the locked 8-route FastAPI contract."""
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class ErrorDetail(_StrictModel):
+    code: str
+    message: str
+    request_id: str = Field(pattern=r"^[a-f0-9]{16}$")
+
+
+class ErrorResponse(_StrictModel):
+    error: ErrorDetail
 
 
 class HealthResponse(_StrictModel):
@@ -111,13 +121,19 @@ class InspectResponse(_StrictModel):
 class LabSimulateRequest(_StrictModel):
     policy: Literal["lru", "lfu", "ttl", "tlru"] = "lru"
     max_bytes: int = Field(default=16_384, ge=1024, le=1_048_576)
-    ram_budget_mb: int = Field(default=4096, ge=512, le=8192)
+    ram_budget_mb: int = Field(default=4096, ge=512, le=4096)
     initial_temp_c: float = Field(default=54.0, ge=20.0, le=85.0)
     peak_temp_c: float = Field(default=82.0, ge=40.0, le=95.0)
     workload_size: int = Field(default=48, ge=10, le=120)
     batch_size: int = Field(default=8, ge=1, le=32)
     inject_power_loss: bool = True
     seed: int = Field(default=42, ge=0, le=99_999)
+
+    @model_validator(mode="after")
+    def validate_temperature_ramp(self) -> Self:
+        if self.initial_temp_c > self.peak_temp_c:
+            raise ValueError("Initial temperature must be at or below the peak")
+        return self
 
 
 class LabStepOut(_StrictModel):

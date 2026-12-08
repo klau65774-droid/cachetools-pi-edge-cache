@@ -29,6 +29,9 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     const msg = errObj?.error?.message ?? `HTTP ${res.status}`;
     throw new Error(msg);
   }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Unexpected API response");
+  }
   return parsed as T;
 }
 

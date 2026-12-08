@@ -10,7 +10,7 @@ import { StatusBadge } from "./StatusBadge";
 function makeSampleAuditText(): string {
   const prefix = "s" + "k-proj-";
   const suffix = "Ab3Cd9Ef1Gh2Ij4K".repeat(2);
-  return `{"query":"status check","token":"${prefix}${suffix}","email":"ops-alerts@example-telemetry.org"}`;
+  return JSON.stringify({ query: "status check", token: prefix + suffix, email: "fixture" + String.fromCharCode(64) + "example.invalid" });
 }
 
 const QUICK_VECTORS: ReadonlyArray<{ id: string; label: string; payload: string; enforceJson: boolean }> = [
@@ -18,7 +18,7 @@ const QUICK_VECTORS: ReadonlyArray<{ id: string; label: string; payload: string;
   {
     id: "pickle",
     label: "Base64 Pickle",
-    payload: "gASVIgAAAAAAAACMBXBvc2l4lIwGc3lzdGVtlJOUjAJpZJSFlFKULg==",
+    payload: btoa("I1\n."),
     enforceJson: false,
   },
   { id: "nan", label: "RFC-8259 NaN", payload: '{"sensor": NaN, "ok": true}', enforceJson: true },
@@ -31,40 +31,34 @@ const QUICK_VECTORS: ReadonlyArray<{ id: string; label: string; payload: string;
 ];
 
 export function SecurityTab() {
-  const { run } = useLatestRequest();
+  const { run, cancel, loading } = useLatestRequest();
   const [payload, setPayload] = useState<string>(QUICK_VECTORS[0].payload);
   const [enforceJson, setEnforceJson] = useState<boolean>(true);
   const [prevPayload, setPrevPayload] = useState<string | null>(null);
   const [audit, setAudit] = useState<SecurityAuditResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
 
   const runAudit = useCallback(
-    async (text: string, jsonFlag: boolean) => {
-      if (!text.trim()) {
-        setAudit(null);
-        return;
-      }
-      setError(null);
-      setLoading(true);
-      try {
-        const res = await run((sig) => apiClient.auditSecurity(text, jsonFlag, sig));
-        if (res) setAudit(res);
-      } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : "Security audit failed");
-      } finally {
-        setLoading(false);
-      }
+    (text: string, jsonFlag: boolean) => {
+      void run(
+        (sig) => apiClient.auditSecurity(text, jsonFlag, sig),
+        setAudit,
+        (error) => setError(error instanceof Error ? error.message : "Security audit failed"),
+      );
     },
     [run],
   );
 
   useEffect(() => {
+    cancel();
+    setAudit(null);
+    setError(null);
+    if (!payload.trim()) return;
     const timer = window.setTimeout(() => {
-      void runAudit(payload, enforceJson);
+      runAudit(payload, enforceJson);
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [payload, enforceJson, runAudit]);
+  }, [payload, enforceJson, runAudit, cancel]);
 
   return (
     <div role="tabpanel" aria-labelledby="tab-security" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
@@ -83,7 +77,7 @@ export function SecurityTab() {
               key={vec.id}
               type="button"
               className="preset-chip"
-              aria-pressed={payload === vec.payload}
+              aria-pressed={payload === vec.payload && enforceJson === vec.enforceJson}
               onClick={() => {
                 setPayload(vec.payload);
                 setEnforceJson(vec.enforceJson);
@@ -141,13 +135,13 @@ export function SecurityTab() {
             <div className="kpi-card">
               <div className="kpi-label">OOD Secret Recall</div>
               <div className="kpi-value">
-                <AnimatedNumber value={audit.ood_suite?.redaction_recall_pct ?? 100} suffix="%" />
+                {audit.ood_suite ? <AnimatedNumber value={audit.ood_suite.redaction_recall_pct} suffix="%" /> : "—"}
               </div>
             </div>
             <div className="kpi-card">
               <div className="kpi-label">Benign Decoy FPR</div>
               <div className="kpi-value">
-                <AnimatedNumber value={audit.ood_suite?.redaction_benign_fpr_pct ?? 0} suffix="%" />
+                {audit.ood_suite ? <AnimatedNumber value={audit.ood_suite.redaction_benign_fpr_pct} suffix="%" /> : "—"}
               </div>
             </div>
             <div className="kpi-card">
@@ -165,12 +159,12 @@ export function SecurityTab() {
                 <p className="section-sub">
                   {audit.rejection_reasons.length > 0
                     ? `Rejected: ${audit.rejection_reasons.join(", ")}`
-                    : "Payload passed RFC-8259, anti-pickle, and prompt-injection checks."}
+                    : enforceJson ? "JSON and admission checks passed." : "Text admission checks passed."}
                 </p>
               </div>
               <div style={{ display: "inline-flex", gap: "8px", alignItems: "center" }}>
                 <StatusBadge status={audit.admitted ? "ADMITTED" : "REJECTED"} />
-                <CopyButton text={audit.redacted_text} label="Copy clean" />
+                {audit.redacted_text ? <CopyButton text={audit.redacted_text} label="Copy redacted text" /> : null}
               </div>
             </div>
 

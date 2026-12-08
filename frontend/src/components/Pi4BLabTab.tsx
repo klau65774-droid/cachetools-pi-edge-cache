@@ -6,21 +6,20 @@ import { AnimatedNumber } from "./AnimatedNumber";
 import { StatusBadge } from "./StatusBadge";
 
 export function Pi4BLabTab() {
-  const { run } = useLatestRequest();
+  const { run, loading } = useLatestRequest();
   const [policy, setPolicy] = useState<CachePolicy>("lru");
   const [maxBytes, setMaxBytes] = useState(16384);
   const [peakTemp, setPeakTemp] = useState(82);
   const [injectCrash, setInjectCrash] = useState(true);
   const [sim, setSim] = useState<LabSimulateResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
 
   const executeSim = useCallback(
-    async (nextPolicy: CachePolicy, nextBytes: number, nextTemp: number, nextCrash: boolean) => {
+    (nextPolicy: CachePolicy, nextBytes: number, nextTemp: number, nextCrash: boolean) => {
       setError(null);
-      setLoading(true);
-      try {
-        const res = await run((sig) =>
+      setSim(null);
+      void run(
+        (sig) =>
           apiClient.simulateLab(
             {
               policy: nextPolicy,
@@ -35,13 +34,9 @@ export function Pi4BLabTab() {
             },
             sig,
           ),
-        );
-        if (res) setSim(res);
-      } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : "Simulation failed");
-      } finally {
-        setLoading(false);
-      }
+        setSim,
+        (error) => setError(error instanceof Error ? error.message : "Simulation failed"),
+      );
     },
     [run],
   );
@@ -50,7 +45,9 @@ export function Pi4BLabTab() {
     void executeSim(policy, maxBytes, peakTemp, injectCrash);
   }, [executeSim, policy, maxBytes, peakTemp, injectCrash]);
 
-  const visibleSteps = sim ? sim.steps.filter((_, i) => i % 3 === 0 || i === sim.steps.length - 1).slice(0, 12) : [];
+  const visibleSteps = sim ? sim.steps.filter((_, i) => i % 3 === 0).slice(0, 11) : [];
+  const lastStep = sim?.steps.at(-1);
+  if (lastStep && !visibleSteps.includes(lastStep)) visibleSteps.push(lastStep);
 
   return (
     <div role="tabpanel" aria-labelledby="tab-lab" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
@@ -124,7 +121,7 @@ export function Pi4BLabTab() {
             <div className="kpi-card">
               <div className="kpi-label">WAL Recovery</div>
               <div className="kpi-value">
-                <AnimatedNumber value={sim.guard_recovery_pct} suffix="%" />
+                {injectCrash ? <AnimatedNumber value={sim.guard_recovery_pct} suffix="%" /> : "—"}
               </div>
             </div>
             <div className="kpi-card">
@@ -147,7 +144,7 @@ export function Pi4BLabTab() {
                 <h2 className="section-title">Workload Step Telemetry</h2>
                 <p className="section-sub">Showing {visibleSteps.length} sampled steps from {sim.steps.length} total workload operations.</p>
               </div>
-              <StatusBadge status={sim.guard_oom_breaches === 0 ? "PASSED" : "FAILED"} />
+              <StatusBadge status={sim.guard_oom_breaches === 0 && (!injectCrash || sim.guard_recovery_pct === 100) ? "PASSED" : "FAILED"} />
             </div>
 
             <div className="table-region" role="region" tabIndex={0} aria-label="Simulation step telemetry table">

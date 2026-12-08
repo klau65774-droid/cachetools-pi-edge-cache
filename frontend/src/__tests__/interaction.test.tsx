@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { BenchmarksTab } from "../components/BenchmarksTab";
 import { StatusBadge } from "../components/StatusBadge";
 
 const mockPresets = {
@@ -122,5 +123,63 @@ describe("Apple HIG console UX & invariants", () => {
       const region = screen.getByRole("region", { name: "CI gates table" });
       expect(region).toHaveAttribute("tabindex", "0");
     });
+  });
+
+  it("keeps a newer inspection pending when a superseded fetch resolves", async () => {
+    const requests: Array<{ signal: AbortSignal | null | undefined; resolve: (res: Response) => void }> = [];
+    vi.mocked(fetch).mockImplementation((url, init) => {
+      if (String(url).endsWith("/presets")) {
+        const next = { ...mockPresets.presets[0], id: "second", title: "Second preset" };
+        return Promise.resolve(Response.json({ presets: [...mockPresets.presets, next] }));
+      }
+      return new Promise<Response>((resolve) => requests.push({ signal: init?.signal, resolve }));
+    });
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Second preset" }));
+    expect(requests).toHaveLength(2);
+    expect(requests[0].signal?.aborted).toBe(true);
+    await act(async () => requests[0].resolve(Response.json(mockInspect)));
+    expect(screen.getByText("RUNNING")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Inspection metrics" })).not.toBeInTheDocument();
+    await act(async () => requests[1].resolve(Response.json(mockInspect)));
+    expect(screen.queryByText("RUNNING")).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Inspection metrics" })).toBeInTheDocument();
+  });
+
+  it("preserves strict JSON input for the backend and toggles disclosure inertness", async () => {
+    const { container } = render(<App />);
+    await screen.findByRole("region", { name: "Inspection metrics" });
+    const disclosure = container.querySelector(".disclosure-grid");
+    expect(disclosure).toHaveAttribute("inert");
+    fireEvent.click(screen.getByRole("button", { name: "Custom Payload Probe" }));
+    expect(disclosure).not.toHaveAttribute("inert");
+    const duplicateInput = '{"a":1,"a":2}';
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(mockInspect));
+    fireEvent.change(screen.getByLabelText("Key Payload (JSON or String)"), { target: { value: duplicateInput } });
+    fireEvent.click(screen.getByRole("button", { name: "Run Inspection" }));
+    await waitFor(() => expect(screen.queryByText("RUNNING")).not.toBeInTheDocument());
+    const [route, init] = vi.mocked(fetch).mock.lastCall ?? [];
+    expect(route).toBe("/api/v1/inspect/custom");
+    expect(JSON.parse(String(init?.body)).key_payload).toBe(duplicateInput);
+  });
+
+  it("shows unavailable metrics and partial checks without a passing verdict", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+      verification_status: "stale",
+      overall_pass: true,
+      ci_gates: { upstream_provenance_verified: true },
+      drifted_files: ["backend/pyproject.toml"],
+      provenance: {},
+      tier1_workload_and_memory: { guard_hit_rate_pct: 100, guard_oom_breaches: 0 },
+      tier2_adversarial_and_faults: {},
+      tier3_wal_and_redaction: { redaction_recall_pct: 100 },
+    }));
+    render(<BenchmarksTab />);
+    const panel = await screen.findByRole("tabpanel");
+    expect(await within(panel).findByText("UNVERIFIED")).toBeInTheDocument();
+    expect(within(panel).getAllByText("—")).toHaveLength(4);
+    expect(within(panel).queryByText("PASSED")).not.toBeInTheDocument();
+    expect(within(panel).queryByText("PASS")).not.toBeInTheDocument();
   });
 });

@@ -9,7 +9,6 @@ export function StatusBadge({ status }: StatusBadgeProps) {
     upper === "PASSED" ||
     upper === "PASS" ||
     upper === "NOMINAL" ||
-    upper === "EVALUATED" ||
     upper === "VERIFIED" ||
     upper === "ADMITTED"
   ) {

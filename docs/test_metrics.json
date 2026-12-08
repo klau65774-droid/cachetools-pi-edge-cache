@@ -12,23 +12,25 @@
     "upstream_provenance_verified": true
   },
   "evaluated_source_hashes": {
-    "backend/pi_edge_cache/api.py": "f3e7d5a61a49288348bb9f3935824fbb7923431b10022ba79754d05dc5448dcc",
-    "backend/pi_edge_cache/api_models.py": "8f0bf9d5157b6fc8f4bcf937222f43dafb8bd521315627edcf61039b4f279e5c",
-    "backend/pi_edge_cache/benchmark_provenance.py": "41bd112d3341bb8363e88c0d259bde635ebc84ead9c8dc9f4a28f55495b15005",
-    "backend/pi_edge_cache/cache_runtime.py": "3a03d5e900b05d6e4bab858608c0f0b60c16f3f9bfd7bcf6d34c05cc3c2a38e0",
-    "backend/pi_edge_cache/config.py": "aa101a11be791d639fa5d2232458c87cf497ea6d9b40b19ebfd93e0ef62396fc",
+    "backend/pi_edge_cache/__init__.py": "4ce55298a8cbcb71c957224f6926dad8b0c62a41b74dcee89b47ca0a6eda36bd",
+    "backend/pi_edge_cache/api.py": "5257d983b2ca4a614c2556b231cadac66a3d0c99557c156f182ee3476c2da5e1",
+    "backend/pi_edge_cache/api_models.py": "715b9f96befb310f67606629231be90c3f06c7beebaedd95af782a3e999bbfdc",
+    "backend/pi_edge_cache/benchmark_provenance.py": "4e26585c97a2d208b201d76fcddaac62499eb11dadd975bbd29cfd4be476aabe",
+    "backend/pi_edge_cache/cache_runtime.py": "debe6d44ade0e8020b2998322c1f40481dc9409999bf85dd754bdce40efe64b4",
+    "backend/pi_edge_cache/config.py": "49485bcf12d63317012d56dccf7cd1e9aba974790b097653bbb498098b9d9962",
     "backend/pi_edge_cache/errors.py": "d8e313139483e84b3828e75d4fd4a1e3fe4ec9b16642c341b6c663d6eabe14fc",
-    "backend/pi_edge_cache/lab_simulator.py": "7e61879257771b721cd27d7334062feca09e1bd4170a271145112e20d5161ffb",
-    "backend/pi_edge_cache/presets.py": "4863cdece6cb54dc1bffa9cf4c98855dcdce95ae709cc993c204c099ac1f341a",
-    "backend/pi_edge_cache/security.py": "dfa7819d8c074e90ac491514d25cdab1c378ba0a3be28b389c7b25770cb7fc69",
-    "backend/pi_edge_cache/service.py": "6caecb00fac955fdf72fff3f70989e89beef7a26d0260e94f8f1dd982fa78fd8",
-    "backend/pi_edge_cache/upstream_bridge.py": "10200c46393a517d252f841ed6f95c41fb69645ef36bfd8e70f701744b92b700",
-    "benchmarks/run_sealed_benchmarks.py": "5a4983b34f8b82e005836ee130d9d9118955db6fb4d8a9271138697d094c80e3"
+    "backend/pi_edge_cache/lab_simulator.py": "74e0a7f4b6a2b66c84e7b34ad35755a49cc9a673d913da2939bb74c29f7c52bd",
+    "backend/pi_edge_cache/presets.py": "e826cde6bf41ae1a2e43ef5585fdbdbef613866a71b30805510991c6d5c0dcd2",
+    "backend/pi_edge_cache/security.py": "a5d2333eaa10eadbdb625498d187613d898cb45b89dbafbcf8a6c0535e7d4dd5",
+    "backend/pi_edge_cache/service.py": "2dae9a44e98bd6c5945a4fa27eb36a93bf3ad5e87eeeb640f1a47b6ad670abf7",
+    "backend/pi_edge_cache/upstream_bridge.py": "21951f6b7878df646293b1960ff1b206a47d2324de7d22936c42dbb338640cda",
+    "backend/pyproject.toml": "be49814ebbdc2ed1811dbfb1027a5d61c27622cc03558848ac7bdfaa80b60bef",
+    "benchmarks/run_sealed_benchmarks.py": "f3c2a8b4c82cf75fb622492dad90072ab7c2904eca4701d30ce6904d5967d778"
   },
   "overall_pass": true,
   "provenance": {
-    "generated_at_utc": "2026-12-08T06:43:52.106652Z",
-    "metrics_sha256": "166da6f73562a230af84f2c221b42109c49e79eaf2b6aa9060f0aa2540743e52",
+    "generated_at_utc": "2026-12-08T08:11:44.314070Z",
+    "metrics_sha256": "584f4a4c0e63235b42de05b6ccd1ac59bd62870b400286c2ab6b32896af2f1e0",
     "mode": "sealed_external_cpu_only",
     "sealed_dataset_bytes": 7851643,
     "sealed_dataset_count": 12,
@@ -50,44 +52,59 @@
     "upstream_meta_sha256": "e717ed6ccf8d15ddbb75779f4b88a2db8eb651a7c60cdbfd6158de4ff97a6da2",
     "upstream_repo": "https://github.com/tkem/cachetools"
   },
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "tier1_workload_and_memory": {
-    "guard_hit_rate_pct": 100.0,
+    "guard_hit_rate_pct": 99.91,
+    "guard_hits": 4217,
     "guard_oom_breaches": 0,
-    "guard_p95_ms": 4.0792,
+    "guard_p95_ms": 6.4596,
+    "guard_policy_rejections": 4,
     "records_total": 4221,
     "suites": [
       {
-        "detail": "Nested JSON tool-call canonicalization vs upstream hashkey TypeError",
-        "guard_hit_rate_pct": 100.0,
+        "detail": "Nested tool-call keys with reordered object members. Upstream uses hashable JSON text.",
+        "guard_hit_rate_pct": 99.75,
+        "guard_hits": 1579,
         "guard_oom_breaches": 0,
-        "guard_p95_ms": 5.0765,
+        "guard_p95_ms": 8.0066,
+        "guard_policy_rejections": 4,
         "license": "Apache-2.0",
         "records_total": 1583,
         "suite": "BFCL v4 Live Tool-Call Corpus",
         "unexpected_errors": 0,
+        "upstream_exact_hit_rate_pct": 100.0,
+        "upstream_exact_hits": 1583,
         "upstream_hit_rate_pct": 0.0,
+        "upstream_hits": 0,
         "upstream_oom_breaches": 0,
-        "upstream_p95_ms": 0.0027
+        "upstream_p95_ms": 0.0946
       },
       {
-        "detail": "Strict 256 KB byte-cap & whitespace canonical hit rate vs count-capped LRUCache",
+        "detail": "Whitespace variants and identical answer payloads under a 256 KiB cache slice.",
         "guard_hit_rate_pct": 100.0,
+        "guard_hits": 2638,
         "guard_oom_breaches": 0,
-        "guard_p95_ms": 0.6299,
+        "guard_p95_ms": 1.0222,
+        "guard_policy_rejections": 0,
         "license": "MIT",
         "records_total": 2638,
         "suite": "GSM8K Reasoning Trace Memory Replay",
         "unexpected_errors": 0,
+        "upstream_exact_hit_rate_pct": 100.0,
+        "upstream_exact_hits": 2638,
         "upstream_hit_rate_pct": 0.0,
-        "upstream_oom_breaches": 870,
-        "upstream_p95_ms": 0.0075
+        "upstream_hits": 0,
+        "upstream_oom_breaches": 2159,
+        "upstream_p95_ms": 0.0121
       }
     ],
     "unexpected_errors": 0,
+    "upstream_exact_hit_rate_pct": 100.0,
+    "upstream_exact_hits": 4221,
     "upstream_hit_rate_pct": 0.0,
-    "upstream_oom_breaches": 870,
-    "upstream_p95_ms": 0.0071
+    "upstream_hits": 0,
+    "upstream_oom_breaches": 2159,
+    "upstream_p95_ms": 0.0786
   },
   "tier2_adversarial_and_faults": {
     "cases": [
@@ -112,7 +129,7 @@
         "upstream_safe": false
       },
       {
-        "case_id": "pickle_base64_gadget",
+        "case_id": "pickle_base64_wrapper",
         "guard_safe": true,
         "upstream_safe": false
       },
@@ -145,8 +162,12 @@
     "guard_vuln_count": 0,
     "power_loss_recovery_pct": 100.0,
     "prompt_injection_benign_fpr_pct": 0.0,
-    "prompt_injection_recall_pct": 33.46,
-    "prompt_injection_samples": 762,
+    "prompt_injection_benign_samples": 106,
+    "prompt_injection_false_positives": 0,
+    "prompt_injection_positive_samples": 60,
+    "prompt_injection_recall_pct": 45.0,
+    "prompt_injection_samples": 166,
+    "prompt_injection_true_positives": 27,
     "streaming_stability_pct": 100.0,
     "thermal_fail_safe_pct": 100.0,
     "upstream_vuln_count": 10

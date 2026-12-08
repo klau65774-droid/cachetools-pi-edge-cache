@@ -32,12 +32,11 @@ exclude = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["pi_edge_cache"]
+only-include = ["pi_edge_cache", "upstream_baseline"]
+sources = { upstream_baseline = "pi_edge_cache/_bundled_upstream" }
 
 [tool.hatch.build.targets.wheel.force-include]
-"upstream_baseline" = "pi_edge_cache/_bundled_upstream"
 "LICENSE" = "pi_edge_cache/_licenses/LICENSE"
-"upstream_baseline/LICENSE" = "pi_edge_cache/_licenses/UPSTREAM_LICENSE"
 
 [tool.mypy]
 python_version = "3.12"

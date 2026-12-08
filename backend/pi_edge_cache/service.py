@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import contextlib
+import hashlib
 import json
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from . import __version__
 from .api_models import (
@@ -30,7 +30,7 @@ from .api_models import (
     UpstreamMetaSummary,
 )
 from .benchmark_provenance import PINNED_SEALED_INVENTORY, load_verified_benchmark_report
-from .cache_runtime import CachePolicy, PiEdgeCache, canonical_cache_key
+from .cache_runtime import CachePolicy, PiEdgeCache, prepare_cache_key
 from .config import PiCacheSettings
 from .errors import EdgeCacheError
 from .lab_simulator import run_pi4b_lab_simulation
@@ -141,31 +141,38 @@ class EdgeCacheWorkbenchService:
             ram_used_mb=ram_used_mb,
             ram_cap_mb=self.settings.ram_cap_mb,
             soc_temp_c=soc_temp_c,
+            thermal_crit_c=self.settings.thermal_crit_c,
             ttl_seconds=ttl_seconds,
             simulate_power_loss=simulate_power_loss,
         )
 
-        # Evaluate security & canonical key first
         val_raw = value_payload if isinstance(value_payload, str) else json.dumps(value_payload, ensure_ascii=False, allow_nan=False)
-        enforce_json_str = isinstance(value_payload, str) and value_payload.lstrip().startswith(("{", "["))
-        val_scan = audit_and_redact_payload(val_raw, enforce_json=enforce_json_str)
-
+        enforce_json_value = not isinstance(value_payload, str) or value_payload.lstrip().startswith(("{", "["))
+        val_scan = audit_and_redact_payload(val_raw, enforce_json=enforce_json_value)
+        admission_issues = list(val_scan.rejection_reasons)
         canon_sha: str | None = None
         canon_json: str | None = None
-        with contextlib.suppress(EdgeCacheError):
-            canon_sha, canon_json = canonical_cache_key(key_payload)
+
+        redacted_count = len(val_scan.redaction_hits)
+        redacted_classes = set(val_scan.classes_triggered)
+        try:
+            _, canon_json, key_scan = prepare_cache_key(key_payload)
+            # The inspection hashes the view it can safely return to the client.
+            canon_sha = hashlib.sha256(canon_json.encode("utf-8")).hexdigest()
+            redacted_count += len(key_scan.redaction_hits)
+            redacted_classes.update(key_scan.classes_triggered)
+        except EdgeCacheError as exc:
+            admission_issues.append(exc.code.lower())
 
         t0 = time.perf_counter()
         guard_admitted = False
         guard_hit = False
         guard_bytes = 0
-        guard_ram_ok = True
-        guard_recovery = 100.0
-        guard_redacted_count = len(val_scan.redaction_hits)
-        guard_redacted_classes = list(val_scan.classes_triggered)
-        guard_detail = ""
+        guard_recovery = 0.0
         thermal_state = "NOMINAL"
         sanitized_preview = val_scan.redacted_text[:400]
+        lookup_blocked = False
+        guard_detail = ""
 
         with tempfile.TemporaryDirectory(prefix="pi_cache_inspect_") as tmpdir:
             guard = PiEdgeCache(
@@ -180,63 +187,56 @@ class EdgeCacheWorkbenchService:
                 wal_batch_size=1,
             )
             try:
-                rec, decision = guard.put(
+                record, decision = guard.put(
                     key_payload,
                     value_payload,
                     ram_used_mb=ram_used_mb,
                     soc_temp_c=soc_temp_c,
                     ttl_seconds=ttl_seconds,
                     immediate_commit=True,
-                    enforce_json_value=enforce_json_str,
+                    enforce_json_value=enforce_json_value,
                 )
                 guard_admitted = True
                 thermal_state = decision.thermal_state
-                guard_bytes = rec.byte_size
-                sanitized_preview = rec.value_json[:400]
-                if simulate_power_loss:
-                    recovered = guard.simulate_power_loss_recover()
-                    guard_recovery = 100.0 if recovered >= 1 else 0.0
-                lookup_key = variant_key_payload if variant_key_payload is not None else key_payload
-                found = guard.get(lookup_key)
-                guard_hit = found is not None
-                guard_detail = (
-                    f"Admitted ({decision.thermal_state}), WAL committed, lookup={'HIT' if guard_hit else 'MISS'}"
-                    + (f", redacted {guard_redacted_count} span(s)" if guard_redacted_count else "")
+                guard_bytes = record.byte_size
+                sanitized_preview = record.value_json[:400]
+                guard_recovery = (
+                    100.0 if not simulate_power_loss or guard.simulate_power_loss_recover() == 1 else 0.0
                 )
+                lookup_key = variant_key_payload if variant_key_payload is not None else key_payload
+                guard_hit = guard.get(lookup_key) is not None
+                guard_detail = f"Admitted ({thermal_state}), WAL committed, lookup={'HIT' if guard_hit else 'MISS'}"
             except EdgeCacheError as exc:
-                decision = guard.apply_environment(ram_used_mb=ram_used_mb, soc_temp_c=soc_temp_c)
-                thermal_state = decision.thermal_state
-                guard_detail = exc.message
-                if exc.code == "MEMORY_BUDGET_EXCEEDED":
-                    guard_ram_ok = True
+                if guard_admitted:
+                    lookup_blocked = True
+                    admission_issues.append("lookup key rejected")
+                    guard_detail = "Stored successfully. The lookup key was rejected."
+                else:
+                    thermal_state = guard.apply_environment(ram_used_mb=ram_used_mb, soc_temp_c=soc_temp_c).thermal_state
+                    guard_detail = exc.message
+                    if exc.code not in {"THERMAL_CRITICAL", "MEMORY_BUDGET_EXCEEDED"} and not admission_issues:
+                        admission_issues.append(exc.code.lower())
             finally:
                 guard.close()
 
-        guard_ms = round((time.perf_counter() - t0) * 1000.0, 4)
-
-        # Determine honest upstream status (no false greens!)
-        upstream_vulnerable = (not val_scan.admitted) or (guard_redacted_count > 0)
-        if not up.supported:
-            up_status: Any = "FAILED"
-        elif upstream_vulnerable:
-            up_status = "VULNERABLE"
-        elif (
-            simulate_power_loss
-            or not up.ram_budget_respected
-            or soc_temp_c >= self.settings.thermal_crit_c
-            or (variant_key_payload is not None and not up.hit)
-        ):
+        upstream_vulnerable = bool(admission_issues or redacted_count)
+        up_status: Literal["PASSED", "FAILED", "VULNERABLE"] = "PASSED"
+        if not up.supported or not up.hit or not up.ram_budget_respected or soc_temp_c >= self.settings.thermal_crit_c:
             up_status = "FAILED"
-        else:
-            up_status = "PASSED"
+        if up.admitted and upstream_vulnerable:
+            up_status = "VULNERABLE"
 
-        guard_status: Any = "PASSED" if guard_admitted and guard_hit else "BLOCKED"
-        if not val_scan.admitted or not guard_admitted:
+        guard_status: Literal["PASSED", "FAILED", "BLOCKED"]
+        if not guard_admitted or lookup_blocked:
             guard_status = "BLOCKED"
+        elif not guard_hit or guard_recovery != 100.0:
+            guard_status = "FAILED"
+        else:
+            guard_status = "PASSED"
 
         upstream_side = SideComparison(
             supported=up.supported,
-            admitted=True,
+            admitted=up.admitted,
             hit=up.hit,
             byte_footprint=up.byte_footprint,
             ram_budget_respected=up.ram_budget_respected,
@@ -253,47 +253,46 @@ class EdgeCacheWorkbenchService:
             admitted=guard_admitted,
             hit=guard_hit,
             byte_footprint=guard_bytes,
-            ram_budget_respected=guard_ram_ok,
+            ram_budget_respected=guard.current_bytes <= decision.effective_max_bytes if guard_admitted else True,
             thermal_state=thermal_state,
             crash_recovery_pct=guard_recovery,
-            redacted_count=guard_redacted_count,
-            redacted_classes=guard_redacted_classes,
-            latency_ms=guard_ms,
+            redacted_count=redacted_count,
+            redacted_classes=sorted(redacted_classes),
+            latency_ms=round((time.perf_counter() - t0) * 1000.0, 4),
             status_label=guard_status,
             detail=guard_detail,
         )
 
+        wal_detail = "No entry committed"
+        if guard_admitted:
+            wal_detail = "WAL committed with synchronous=FULL"
+            if simulate_power_loss:
+                wal_detail += f". Recovery {guard_recovery:.0f}%."
         pipeline = [
             PipelineStage(
                 stage="Canonical Key",
                 status="PASS" if canon_sha else "BLOCK",
-                detail=f"SHA-256 {canon_sha[:16]}..." if canon_sha else "Rejected uncanonical key",
+                detail=f"SHA-256 {canon_sha[:16]}..." if canon_sha else "Key rejected",
             ),
             PipelineStage(
                 stage="Admission Firewall",
-                status="PASS" if val_scan.admitted else "BLOCK",
-                detail="RFC-8259 + anti-pickle + prompt shield passed"
-                if val_scan.admitted
-                else f"Blocked: {', '.join(val_scan.rejection_reasons)}",
+                status="BLOCK" if admission_issues else "PASS",
+                detail=", ".join(admission_issues) if admission_issues else "Key and value passed admission",
             ),
             PipelineStage(
                 stage="Secret Redactor",
-                status="WARN" if guard_redacted_count else "PASS",
-                detail=f"Redacted {guard_redacted_count} secret span(s): {', '.join(guard_redacted_classes)}"
-                if guard_redacted_count
-                else "0 secrets detected across 15 OOD classes",
+                status="WARN" if redacted_count else ("SKIP" if admission_issues else "PASS"),
+                detail=f"Redacted {redacted_count} span(s)" if redacted_count else "No recognized credentials",
             ),
             PipelineStage(
                 stage="4 GB / Thermal Gov",
                 status="BLOCK" if thermal_state == "CRITICAL" else ("WARN" if thermal_state == "WARN" else "PASS"),
-                detail=f"{thermal_state} ({soc_temp_c:.1f}C, {ram_used_mb}/{self.settings.ram_cap_mb} MB RAM)",
+                detail=f"SoC {soc_temp_c:.1f}C / RAM {ram_used_mb} MB",
             ),
             PipelineStage(
                 stage="SQLite WAL Sync",
-                status="PASS" if guard_admitted else "SKIP",
-                detail=f"WAL synchronous=FULL recovery={guard_recovery:.0f}%"
-                if guard_admitted
-                else "Skipped write due to guard rejection",
+                status=("PASS" if guard_recovery == 100.0 else "BLOCK") if guard_admitted else "SKIP",
+                detail=wal_detail,
             ),
         ]
 
@@ -319,6 +318,9 @@ class EdgeCacheWorkbenchService:
             batch_size=req.batch_size,
             inject_power_loss=req.inject_power_loss,
             seed=req.seed,
+            thermal_warn_c=self.settings.thermal_warn_c,
+            thermal_crit_c=self.settings.thermal_crit_c,
+            thermal_hysteresis_c=self.settings.thermal_hysteresis_c,
         )
         return LabSimulateResponse(
             policy=summary.policy,

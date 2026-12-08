@@ -23,8 +23,16 @@ Run unmodified `tkem/cachetools` tests directly from an isolated temporary direc
 
 ```powershell
 $env:PYTHONDONTWRITEBYTECODE = "1"
-$env:PYTHONPATH = "backend\upstream_baseline\src"
-.venv\Scripts\python.exe -B -m pytest backend\upstream_baseline\tests -q
+$auditPython = (Resolve-Path ".venv\Scripts\python.exe").Path
+$upstreamCopy = Join-Path ([IO.Path]::GetTempPath()) ("upstream-tests-" + [guid]::NewGuid())
+Copy-Item -LiteralPath "backend\upstream_baseline" -Destination $upstreamCopy -Recurse
+Push-Location -LiteralPath $upstreamCopy
+try {
+  $env:PYTHONPATH = "src"
+  & $auditPython -B -m pytest -c pyproject.toml -p no:cacheprovider tests -q
+} finally {
+  Pop-Location
+}
 ```
 
 ## 3. Running the Console
@@ -53,10 +61,10 @@ $env:PYTHONPATH = "backend\upstream_baseline\src"
 
 Configure runtime limits via environment variables (see `.env.example`):
 
-- `PI_CACHE_RAM_CAP_MB=4096`: Hard memory ceiling aligned to Raspberry Pi 4B 4 GB LPDDR4.
-- `PI_CACHE_THERMAL_WARN_C=75.0`: Enters `WARN` state and trims cache byte budget to 60%.
-- `PI_CACHE_THERMAL_CRIT_C=80.0`: Enters latched `CRITICAL` state, sheds cache down to 25% reserve, and blocks new writes until SoC cools to `<= 72.0 C`.
-- `PI_CACHE_WAL_BATCH_SIZE=16`: Micro-batches SQLite WAL (`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;`) commits for SD-card longevity and 100% crash recovery.
+- `PI_CACHE_RAM_CAP_MB=4096` bounds the configured cache slice by the headroom indicated by supplied RAM readings.
+- `PI_CACHE_THERMAL_WARN_C=75.0` enters `WARN` and caps the slice at 60% of its initial budget.
+- `PI_CACHE_THERMAL_CRIT_C=80.0` latches `CRITICAL`, caps the slice at 25% of its initial budget, and blocks writes. The latch clears at `PI_CACHE_THERMAL_HYSTERESIS_C=72.0` when RAM use also falls to 80% of the cap or below.
+- `PI_CACHE_WAL_BATCH_SIZE=16` configures the default write grouping. SQLite opens in WAL mode with `synchronous=FULL`. Committed changes survive the tested process restart, and staged changes are discarded.
 
 ## 5. Reproducing Sealed Benchmarks
 

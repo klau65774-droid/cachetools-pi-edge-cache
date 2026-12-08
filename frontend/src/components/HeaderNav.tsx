@@ -52,12 +52,12 @@ export function HeaderNav({ activeTab, onSelectTab, theme, onToggleTheme }: Head
 
   useEffect(() => {
     const container = listRef.current;
-    if (!container || typeof ResizeObserver === "undefined") return;
-    const obs = new ResizeObserver(() => measureGlider());
-    obs.observe(container);
+    if (!container) return;
+    const obs = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measureGlider);
+    obs?.observe(container);
     window.addEventListener("resize", measureGlider);
     return () => {
-      obs.disconnect();
+      obs?.disconnect();
       window.removeEventListener("resize", measureGlider);
     };
   }, [measureGlider]);
